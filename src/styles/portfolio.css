@@ -478,6 +478,20 @@
 .skip-link:focus {
   transform: none;
 }
+.viewer-error {
+  position: fixed;
+  left: 50%;
+  bottom: max(16px, var(--safe-bottom));
+  z-index: 10;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 32px);
+  padding: 10px 16px;
+  border-radius: 2px;
+  background: var(--ink);
+  color: var(--on-ruby);
+  font-size: var(--text-caption);
+  text-align: center;
+}
 
 @media (hover: hover) and (pointer: fine) {
   .enquire:hover {

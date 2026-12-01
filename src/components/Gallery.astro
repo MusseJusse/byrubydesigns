@@ -3,6 +3,13 @@ import type { ImageMetadata } from "astro";
 import { getImage, Image } from "astro:assets";
 import { galleryCategories, type GalleryArtwork } from "../data/artwork";
 import paintingTable from "../assets/artwork/contact/painting-table.webp";
+import {
+  GRID_WIDTH_LADDER,
+  VERCEL_SIZES,
+  gridWidthsFor,
+  imageVariantUrl,
+  snapToConfiguredSize,
+} from "../scripts/image-tiers";
 
 const images = import.meta.glob<ImageMetadata>(
   "/src/assets/artwork/**/*.webp",
@@ -38,22 +45,6 @@ const selected = selectedPaths.map((path) => {
   if (!item) throw new Error("Selected artwork is missing: " + path);
   return item;
 });
-const GRID_WIDTH_LADDER = [360, 480, 720, 1080, 1440] as const;
-const VERCEL_SIZES = [
-  360, 480, 640, 720, 1080, 1200, 1440, 1600, 1800,
-] as const;
-
-function snapToConfiguredSize(width: number, maxCap: number) {
-  const target = Math.min(width, maxCap);
-  return VERCEL_SIZES.find((size) => size >= target) ?? maxCap;
-}
-
-function gridWidthsFor(naturalWidth: number) {
-  const cap = snapToConfiguredSize(naturalWidth, 1440);
-  const widths: number[] = GRID_WIDTH_LADDER.filter((w) => w < cap);
-  widths.push(cap);
-  return Array.from(new Set(widths));
-}
 
 function categorySizesFor(ratio: number, includeAuto: boolean) {
   const prefix = includeAuto ? "auto, " : "";
@@ -93,23 +84,39 @@ const items = await Promise.all(
     ...artwork.filter((item) => !item.selected),
   ].map(async (item) => {
     const ratio = item.image.width / item.image.height;
-    const gridCap = snapToConfiguredSize(item.image.width, 1440);
-    const fallbackSrc = item.selected
-      ? undefined
-      : (
-          await getImage({
-            src: item.image,
-            width: gridCap,
-            format: "webp",
-            quality: 80,
-          })
-        ).src;
+    let fallbackSrc: string | undefined;
+    let fallbackSrcset: string | undefined;
+    if (!item.selected) {
+      const fallbackWidth = snapToConfiguredSize(item.image.width, 720);
+      const desktopWidth = snapToConfiguredSize(item.image.width, 1080);
+      fallbackSrc = (
+        await getImage({
+          src: item.image,
+          width: fallbackWidth,
+          format: "webp",
+          quality: 80,
+        })
+      ).src;
+      const compactWidths = Array.from(
+        new Set(
+          [480, desktopWidth].map((w) =>
+            fallbackSrc!.startsWith("/_image?")
+              ? Math.min(w, item.image.width)
+              : w,
+          ),
+        ),
+      );
+      fallbackSrcset = compactWidths
+        .map((w) => `${imageVariantUrl(fallbackSrc!, w)} ${w}w`)
+        .join(", ");
+    }
     return {
       ...item,
       ratio,
       gridWidths: gridWidthsFor(item.image.width),
       gridSizes: gridSizesFor(ratio, Boolean(item.selected)),
       fallbackSrc,
+      fallbackSrcset,
       categorySizes:
         item.selected && item.category !== "studio"
           ? categorySizesFor(ratio, false)
@@ -225,6 +232,7 @@ const filters = [
                 ) : (
                   <img
                     src={item.fallbackSrc}
+                    srcset={item.fallbackSrcset}
                     alt={alt}
                     sizes={item.gridSizes}
                     width={item.image.width}
@@ -245,7 +253,48 @@ const filters = [
       }
     </div>
   </div>
-  <script is:inline>
-    (()=>{const h=location.hash.slice(1);if(!h||h==="selected")return;const e=CSS.escape(h),t=document.querySelector(`input[name="artwork-filter"][value="${e}"]`);if(!(t instanceof HTMLInputElement))return;const g=document.getElementById("artwork-grid");if(g){const L=[360,480,720,1080,1440],V=[360,480,640,720,1080,1200,1440,1600,1800];for(const i of g.querySelectorAll('figure[data-selected="true"] img'))if(i.closest("figure")?.getAttribute("data-category")!==h){i.setAttribute("loading","lazy");i.removeAttribute("fetchpriority")}const v=g.querySelectorAll(`figure[data-category="${e}"] img`);for(let n=0;n<v.length;n++){const i=v[n],src=i.getAttribute("src")||"";if(!i.hasAttribute("srcset")&&/[?&]w=\d+/.test(src)){const cap=V.find(s=>s>=Math.min(Number(i.getAttribute("width"))||1440,1440))||1440,ws=L.filter(w=>w<cap);ws.push(cap);i.setAttribute("srcset",ws.map(w=>`${src.replace(/([?&]w=)\d+/,`$1${w}`)} ${w}w`).join(", "))}if(n<4){const c=i.getAttribute("data-category-sizes");if(c)i.setAttribute("sizes",c);else{const s=i.getAttribute("sizes");if(s&&/^auto,/i.test(s))i.setAttribute("sizes",s.replace(/^auto,\s*/i,""))}i.setAttribute("loading","eager");if(!n)i.setAttribute("fetchpriority","high")}}}t.checked=!0})();
-  </script>
+<script is:inline define:vars={{ GRID_WIDTH_LADDER, VERCEL_SIZES }}>
+const hash = location.hash.slice(1);
+if (hash && hash !== "selected") {
+  const esc = CSS.escape(hash);
+  const target = document.querySelector(`input[name="artwork-filter"][value="${esc}"]`);
+  if (target instanceof HTMLInputElement) {
+    const grid = document.getElementById("artwork-grid");
+    if (grid) {
+      for (const img of grid.querySelectorAll('figure[data-selected="true"] img')) {
+        if (img.closest("figure")?.getAttribute("data-category") !== hash) {
+          img.setAttribute("loading", "lazy");
+          img.removeAttribute("fetchpriority");
+        }
+      }
+      const visible = grid.querySelectorAll(`figure[data-category="${esc}"] img`);
+      for (let i = 0; i < visible.length; i += 1) {
+        const img = visible[i];
+        const src = img.getAttribute("src") || "";
+        if (img.closest("figure")?.getAttribute("data-selected") !== "true" && /[?&]w=\d+/.test(src)) {
+          const natW = Number(img.getAttribute("width")) || 1440;
+          const cap = src.startsWith("/_image?")
+            ? Math.min(natW, 1440)
+            : (VERCEL_SIZES.find((s) => s >= Math.min(natW, 1440)) ?? 1440);
+          const widths = GRID_WIDTH_LADDER.filter((w) => w < cap);
+          widths.push(cap);
+          img.setAttribute("srcset", widths.map((w) => `${src.replace(/([?&]w=)\d+/, `$1${w}`)} ${w}w`).join(", "));
+          img.setAttribute("data-srcset-hydrated", "1");
+        }
+        if (i < 4) {
+          const catSizes = img.getAttribute("data-category-sizes");
+          if (catSizes) img.setAttribute("sizes", catSizes);
+          else {
+            const sizes = img.getAttribute("sizes");
+            if (sizes && /^auto,/i.test(sizes)) img.setAttribute("sizes", sizes.replace(/^auto,\s*/i, ""));
+          }
+          img.setAttribute("loading", "eager");
+          if (i === 0) img.setAttribute("fetchpriority", "high");
+        }
+      }
+    }
+    target.checked = true;
+  }
+}
+</script>
 </section>

@@ -1,4 +1,5 @@
 import lightboxCss from "../styles/lightbox.css?inline";
+import { imageVariantUrl, snapToConfiguredSize } from "./image-tiers";
 
 export type LightboxDeps = {
   getActiveButtons: () => HTMLButtonElement[];
@@ -65,22 +66,11 @@ type SafariGestureEvent = Event & {
 };
 
 const LIGHTBOX_WIDTH_LADDER = [720, 1080, 1440, 1800] as const;
-const VERCEL_SIZES = [
-  360, 480, 640, 720, 1080, 1200, 1440, 1600, 1800,
-] as const;
 const RAIL_GAP = 6;
 const RAIL_PADDING_LEFT = 3;
 
-function imageVariantUrl(baseSrc: string, width: number, quality: number) {
-  if (!/[?&]w=\d+/.test(baseSrc)) return baseSrc;
-  return baseSrc
-    .replace(/([?&]w=)\d+/, `$1${width}`)
-    .replace(/([?&]q=)\d+/, `$1${quality}`);
-}
-
 function lightboxWidthsFor(naturalWidth: number) {
-  const target = Math.min(naturalWidth, 1800);
-  const cap = VERCEL_SIZES.find((size) => size >= target) ?? 1800;
+  const cap = snapToConfiguredSize(naturalWidth, 1800);
   const widths: number[] = LIGHTBOX_WIDTH_LADDER.filter((w) => w < cap);
   widths.push(cap);
   return Array.from(new Set(widths));

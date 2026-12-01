@@ -1,4 +1,5 @@
 import { requireElement } from "./dom";
+import { buildGridSrcset } from "./image-tiers";
 import type { LightboxController } from "./lightbox";
 
 const filters = Array.from(
@@ -65,37 +66,34 @@ let filterResizeFrame = 0;
 let lightboxPromise: Promise<LightboxController> | null = null;
 let lightboxController: LightboxController | null = null;
 let pendingOpenToken = 0;
+let viewerErrorEl: HTMLParagraphElement | null = null;
+let viewerErrorTimer: number | undefined;
 
 const warmedCategories = new Set<string>();
 const hydratedCategories = new Set<string>(["selected"]);
 const hoverWarmTimers = new WeakMap<Element, number>();
-const GRID_WIDTH_LADDER = [360, 480, 720, 1080, 1440] as const;
-const VERCEL_SIZES = [
-  360, 480, 640, 720, 1080, 1200, 1440, 1600, 1800,
-] as const;
 
 function hydrateImageSrcset(img: HTMLImageElement) {
-  if (img.hasAttribute("srcset")) return;
+  if (img.dataset.srcsetHydrated === "1") return;
+  img.dataset.srcsetHydrated = "1";
   const src = img.getAttribute("src") ?? "";
-  if (!/[?&]w=\d+/.test(src)) return;
   const naturalWidth = Number(img.getAttribute("width")) || 1440;
-  const target = Math.min(naturalWidth, 1440);
-  const cap = VERCEL_SIZES.find((size) => size >= target) ?? 1440;
-  const widths: number[] = GRID_WIDTH_LADDER.filter((w) => w < cap);
-  widths.push(cap);
-  img.setAttribute(
-    "srcset",
-    widths
-      .map((w) => `${src.replace(/([?&]w=)\d+/, `$1${w}`)} ${w}w`)
-      .join(", "),
-  );
+  const fullSrcset = buildGridSrcset(src, naturalWidth);
+  if (fullSrcset) img.setAttribute("srcset", fullSrcset);
 }
 
 function hydrateCategorySrcsets(categoryId: string) {
   if (hydratedCategories.has(categoryId)) return;
   hydratedCategories.add(categoryId);
   for (const button of imageButtons) {
-    if (buttonFigures.get(button)?.dataset.category !== categoryId) continue;
+    const figure = buttonFigures.get(button);
+    if (
+      !figure ||
+      figure.dataset.selected === "true" ||
+      figure.dataset.category !== categoryId
+    ) {
+      continue;
+    }
     const img = button.querySelector("img");
     if (img) hydrateImageSrcset(img);
   }
@@ -127,6 +125,27 @@ function activeCategoryButtons() {
       ? figure?.dataset.selected === "true"
       : figure?.dataset.category === category;
   });
+}
+
+function clearViewerError() {
+  window.clearTimeout(viewerErrorTimer);
+  viewerErrorTimer = undefined;
+  if (viewerErrorEl) {
+    viewerErrorEl.remove();
+    viewerErrorEl = null;
+  }
+}
+
+function showViewerError() {
+  clearViewerError();
+  const notice = document.createElement("p");
+  notice.className = "viewer-error";
+  notice.setAttribute("role", "status");
+  notice.setAttribute("aria-live", "polite");
+  notice.textContent = "Couldn’t open full image. Try again.";
+  document.body.append(notice);
+  viewerErrorEl = notice;
+  viewerErrorTimer = window.setTimeout(clearViewerError, 4000);
 }
 
 function loadLightbox(): Promise<LightboxController> {
@@ -168,23 +187,40 @@ function warmLightboxFor(button: HTMLButtonElement) {
 }
 
 function openLightboxFor(button: HTMLButtonElement) {
+  clearViewerError();
   if (lightboxController) {
     lightboxController.open(button);
     return;
   }
   const token = ++pendingOpenToken;
+  button.setAttribute("aria-busy", "true");
+  const cleanup = () => {
+    button.removeAttribute("aria-busy");
+    window.removeEventListener("keydown", cancelOnEscape);
+    window.removeEventListener("focusin", cancelOnFocusMove);
+  };
+  const cancel = () => {
+    if (token === pendingOpenToken) pendingOpenToken += 1;
+    cleanup();
+  };
   const cancelOnEscape = (event: KeyboardEvent) => {
-    if (event.key === "Escape") pendingOpenToken += 1;
+    if (event.key === "Escape") cancel();
+  };
+  const cancelOnFocusMove = (event: FocusEvent) => {
+    if (event.target !== button) cancel();
   };
   window.addEventListener("keydown", cancelOnEscape);
+  window.addEventListener("focusin", cancelOnFocusMove);
   void loadLightbox()
     .then((controller) => {
+      cleanup();
       if (token !== pendingOpenToken || !button.isConnected) return;
       controller.open(button);
     })
-    .catch(() => {})
-    .finally(() => {
-      window.removeEventListener("keydown", cancelOnEscape);
+    .catch((error) => {
+      cleanup();
+      console.warn("Unable to load artwork viewer.", error);
+      if (token === pendingOpenToken) showViewerError();
     });
 }
 
@@ -273,6 +309,7 @@ function selectFilter(
 ) {
   if (filter === renderedFilter) return;
   pendingOpenToken += 1;
+  clearViewerError();
   lightboxController?.close(true);
   stopCategoryMotion();
   const stickyTop = Number.parseFloat(getComputedStyle(filterControls).top) || 0;
@@ -342,6 +379,8 @@ for (const filter of filters) {
     );
     label.addEventListener("pointerenter", (event) => {
       if (!finePointer.matches || event.pointerType !== "mouse") return;
+      const existing = hoverWarmTimers.get(label);
+      if (existing !== undefined) window.clearTimeout(existing);
       const timer = window.setTimeout(
         () => warmCategoryFirstRow(filter.value),
         80,
@@ -371,10 +410,15 @@ collectionGrid.addEventListener("click", (event) => {
 collectionGrid.addEventListener(
   "pointerdown",
   (event) => {
-    // Avoid warming full lightbox assets during vertical touch scrolling.
-    if (event.pointerType !== "mouse") return;
     const button = lightboxButtonFrom(event.target);
-    if (button) warmLightboxFor(button);
+    if (!button) return;
+    if (event.pointerType === "mouse") {
+      warmLightboxFor(button);
+    } else if (!isSaveDataEnabled() && !lightboxController) {
+      // Give touch taps a head start on the lightbox module without warming
+      // full-resolution artwork during vertical scrolling.
+      void loadLightbox().catch(() => {});
+    }
   },
   { passive: true },
 );
@@ -392,6 +436,8 @@ collectionGrid.addEventListener("pointerover", (event) => {
   ) {
     return;
   }
+  const existing = hoverWarmTimers.get(button);
+  if (existing !== undefined) window.clearTimeout(existing);
   const timer = window.setTimeout(() => warmLightboxFor(button), 80);
   hoverWarmTimers.set(button, timer);
 });
@@ -438,6 +484,7 @@ shortViewport.addEventListener("change", scheduleFilterMeasure);
 
 window.addEventListener("pagehide", () => {
   pendingOpenToken += 1;
+  clearViewerError();
   stopCategoryMotion();
   lightboxController?.close(true);
 });
