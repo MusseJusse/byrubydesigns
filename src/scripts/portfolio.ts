@@ -13,6 +13,7 @@ const collectionGrid = requireElement<HTMLElement>("#artwork-grid");
 const categoryIntros = requireElement<HTMLElement>(".category-intros");
 const filterControls = requireElement<HTMLElement>(".filter-controls");
 const filterIndicator = requireElement<HTMLElement>("[data-filter-indicator]");
+const viewerError = requireElement<HTMLElement>("[data-viewer-error]");
 const skipLink = requireElement<HTMLAnchorElement>(".skip-link");
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
@@ -66,7 +67,7 @@ let filterResizeFrame = 0;
 let lightboxPromise: Promise<LightboxController> | null = null;
 let lightboxController: LightboxController | null = null;
 let pendingOpenToken = 0;
-let viewerErrorEl: HTMLParagraphElement | null = null;
+let cancelPendingOpen: (() => void) | undefined;
 let viewerErrorTimer: number | undefined;
 
 const warmedCategories = new Set<string>();
@@ -130,21 +131,12 @@ function activeCategoryButtons() {
 function clearViewerError() {
   window.clearTimeout(viewerErrorTimer);
   viewerErrorTimer = undefined;
-  if (viewerErrorEl) {
-    viewerErrorEl.remove();
-    viewerErrorEl = null;
-  }
+  viewerError.textContent = "";
 }
 
 function showViewerError() {
   clearViewerError();
-  const notice = document.createElement("p");
-  notice.className = "viewer-error";
-  notice.setAttribute("role", "status");
-  notice.setAttribute("aria-live", "polite");
-  notice.textContent = "Couldn’t open full image. Try again.";
-  document.body.append(notice);
-  viewerErrorEl = notice;
+  viewerError.textContent = "Couldn’t open full image. Try again.";
   viewerErrorTimer = window.setTimeout(clearViewerError, 4000);
 }
 
@@ -188,6 +180,7 @@ function warmLightboxFor(button: HTMLButtonElement) {
 
 function openLightboxFor(button: HTMLButtonElement) {
   clearViewerError();
+  cancelPendingOpen?.();
   if (lightboxController) {
     lightboxController.open(button);
     return;
@@ -195,6 +188,7 @@ function openLightboxFor(button: HTMLButtonElement) {
   const token = ++pendingOpenToken;
   button.setAttribute("aria-busy", "true");
   const cleanup = () => {
+    if (cancelPendingOpen === cancel) cancelPendingOpen = undefined;
     button.removeAttribute("aria-busy");
     window.removeEventListener("keydown", cancelOnEscape);
     window.removeEventListener("focusin", cancelOnFocusMove);
@@ -209,6 +203,7 @@ function openLightboxFor(button: HTMLButtonElement) {
   const cancelOnFocusMove = (event: FocusEvent) => {
     if (event.target !== button) cancel();
   };
+  cancelPendingOpen = cancel;
   window.addEventListener("keydown", cancelOnEscape);
   window.addEventListener("focusin", cancelOnFocusMove);
   void loadLightbox()
@@ -308,7 +303,7 @@ function selectFilter(
   { animate = true, resetScroll = false } = {},
 ) {
   if (filter === renderedFilter) return;
-  pendingOpenToken += 1;
+  cancelPendingOpen?.();
   clearViewerError();
   lightboxController?.close(true);
   stopCategoryMotion();
@@ -483,7 +478,7 @@ window.addEventListener("resize", scheduleFilterMeasure, { passive: true });
 shortViewport.addEventListener("change", scheduleFilterMeasure);
 
 window.addEventListener("pagehide", () => {
-  pendingOpenToken += 1;
+  cancelPendingOpen?.();
   clearViewerError();
   stopCategoryMotion();
   lightboxController?.close(true);

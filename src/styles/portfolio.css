@@ -492,6 +492,11 @@
   font-size: var(--text-caption);
   text-align: center;
 }
+.viewer-error:empty {
+  opacity: 0;
+  padding: 0;
+  pointer-events: none;
+}
 
 @media (hover: hover) and (pointer: fine) {
   .enquire:hover {
