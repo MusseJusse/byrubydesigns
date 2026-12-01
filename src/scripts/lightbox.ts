@@ -1,5 +1,10 @@
 import lightboxCss from "../styles/lightbox.css?inline";
-import { imageVariantUrl, snapToConfiguredSize } from "./image-tiers";
+import {
+  lightboxWidthsFor,
+  mediaUrlPrefix,
+  parseMediaWidths,
+  thumbWidthFor,
+} from "./media";
 
 export type LightboxDeps = {
   getActiveButtons: () => HTMLButtonElement[];
@@ -65,16 +70,8 @@ type SafariGestureEvent = Event & {
   clientY?: number;
 };
 
-const LIGHTBOX_WIDTH_LADDER = [720, 1080, 1440, 1800] as const;
 const RAIL_GAP = 6;
 const RAIL_PADDING_LEFT = 3;
-
-function lightboxWidthsFor(naturalWidth: number) {
-  const cap = snapToConfiguredSize(naturalWidth, 1800);
-  const widths: number[] = LIGHTBOX_WIDTH_LADDER.filter((w) => w < cap);
-  widths.push(cap);
-  return Array.from(new Set(widths));
-}
 
 let scrollLocks = 0;
 let restoreScroll: (() => void) | undefined;
@@ -247,6 +244,9 @@ export function createLightbox(deps: LightboxDeps): LightboxController {
     const width = Math.min(1800, rawW);
     const height = rawW > 1800 ? Math.round((width * rawH) / rawW) : rawH;
     const baseSrc = img?.getAttribute("src") ?? "";
+    const prefix = mediaUrlPrefix(baseSrc);
+    const widths = parseMediaWidths(img?.dataset.mediaWidths);
+    const thumbWidth = thumbWidthFor(widths);
     const meta: ArtworkMeta = {
       title:
         caption?.querySelector(".artwork-title")?.textContent?.trim() ||
@@ -257,7 +257,7 @@ export function createLightbox(deps: LightboxDeps): LightboxController {
         caption?.querySelector(".artwork-size")?.textContent?.trim() || "",
       width,
       height,
-      thumbSrc: baseSrc ? imageVariantUrl(baseSrc, 128, 75) : "",
+      thumbSrc: prefix && thumbWidth ? `${prefix}${thumbWidth}` : baseSrc,
     };
     metaCache.set(button, meta);
     return meta;
@@ -270,18 +270,17 @@ export function createLightbox(deps: LightboxDeps): LightboxController {
     if (cached) return cached;
     const img = button.querySelector("img");
     const baseSrc = img?.getAttribute("src") ?? "";
-    const rawW = Number(img?.getAttribute("width")) || 1800;
-    let parsed: LightboxCandidate[] = [];
-    if (baseSrc) {
-      const seen = new Set<string>();
-      parsed = lightboxWidthsFor(rawW)
-        .map((width) => ({ width, src: imageVariantUrl(baseSrc, width, 82) }))
-        .filter((entry) => {
-          if (seen.has(entry.src)) return false;
-          seen.add(entry.src);
-          return true;
-        });
-    }
+    const prefix = mediaUrlPrefix(baseSrc);
+    const widths = parseMediaWidths(img?.dataset.mediaWidths);
+    const parsed: LightboxCandidate[] =
+      prefix && widths.length
+        ? lightboxWidthsFor(widths).map((width) => ({
+            width,
+            src: `${prefix}${width}`,
+          }))
+        : baseSrc
+          ? [{ width: getMeta(button).width, src: baseSrc }]
+          : [];
     candidateCache.set(button, parsed);
     return parsed;
   }

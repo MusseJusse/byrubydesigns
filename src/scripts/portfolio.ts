@@ -1,5 +1,5 @@
 import { requireElement } from "./dom";
-import { buildGridSrcset } from "./image-tiers";
+import { buildGridSrcset } from "./media";
 import type { LightboxController } from "./lightbox";
 
 const filters = Array.from(
@@ -77,9 +77,7 @@ const hoverWarmTimers = new WeakMap<Element, number>();
 function hydrateImageSrcset(img: HTMLImageElement) {
   if (img.dataset.srcsetHydrated === "1") return;
   img.dataset.srcsetHydrated = "1";
-  const src = img.getAttribute("src") ?? "";
-  const naturalWidth = Number(img.getAttribute("width")) || 1440;
-  const fullSrcset = buildGridSrcset(src, naturalWidth);
+  const fullSrcset = buildGridSrcset(img);
   if (fullSrcset) img.setAttribute("srcset", fullSrcset);
 }
 

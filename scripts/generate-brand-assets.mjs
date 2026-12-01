@@ -4,7 +4,8 @@ import path from "node:path";
 import sharp from "sharp";
 
 const MARK = "src/assets/brand/ruby-mark.webp";
-const OG_SOURCE = "src/assets/artwork/paintings/painting-02.webp";
+const OG_MEDIA_ID = "painting-02";
+const MANIFEST = "src/data/media-manifest.json";
 const OUT = "public";
 const PAPER = { r: 232, g: 232, b: 229 };
 
@@ -81,7 +82,25 @@ for (const size of ICON_SIZES) {
   await fs.writeFile(path.join(OUT, name), await icon(size, PAPER));
 }
 
-const og = await sharp(OG_SOURCE)
+async function loadOgSource() {
+  if (process.env.OG_SOURCE) {
+    return fs.readFile(process.env.OG_SOURCE);
+  }
+  const manifest = JSON.parse(await fs.readFile(MANIFEST, "utf8"));
+  const entry = manifest.items[OG_MEDIA_ID];
+  if (!entry) {
+    throw new Error(`Missing "${OG_MEDIA_ID}" in ${MANIFEST}`);
+  }
+  const width = entry.widths[entry.widths.length - 1];
+  const url = `${manifest.origin.replace(/\/+$/, "")}/art/${OG_MEDIA_ID}/${entry.hash}/${width}.webp`;
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch OG source from ${url} (${res.status})`);
+  }
+  return Buffer.from(await res.arrayBuffer());
+}
+
+const og = await sharp(await loadOgSource())
   .resize(1200, 630, { fit: "cover", position: sharp.strategy.attention })
   .jpeg({ quality: 82, mozjpeg: true })
   .toBuffer();

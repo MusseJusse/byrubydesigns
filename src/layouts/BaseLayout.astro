@@ -2,6 +2,7 @@
 import Analytics from "@vercel/analytics/astro";
 import SpeedInsights from "@vercel/speed-insights/astro";
 import fontUrl from "../assets/fonts/tiktok-sans-latin.woff2?url";
+import { MEDIA_ORIGIN } from "../scripts/media";
 import "../styles/global.css";
 
 type Props = {
@@ -67,6 +68,7 @@ const schema = {
     <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/site.webmanifest" />
+    <link rel="preconnect" href={MEDIA_ORIGIN} />
     <link rel="preload" href={fontUrl} as="font" type="font/woff2" crossorigin />
     <title>{title}</title>
     <script type="application/ld+json" set:html={JSON.stringify(schema)} is:inline />

@@ -1,16 +1,31 @@
 ---
-import { Image } from "astro:assets";
-import contactPhoto from "../assets/artwork/contact/IMG_1155.webp";
+import { aboutPortraitId } from "../data/artwork";
+import { getMedia } from "../data/media";
+import { buildSrcset, mediaBaseUrl, mediaUrl } from "../scripts/media";
+
+const portrait = getMedia(aboutPortraitId);
+const portraitWidths = portrait.widths.filter((w) => w >= 360 && w <= 720);
+const portraitSrc = mediaUrl(
+  aboutPortraitId,
+  portrait.hash,
+  portraitWidths[portraitWidths.length - 1] ?? 720,
+);
+const portraitSrcset = buildSrcset(
+  mediaBaseUrl(aboutPortraitId, portrait.hash),
+  portraitWidths,
+);
 ---
 
 <footer id="about" class="wall-about" aria-labelledby="about-heading">
-  <Image
-    src={contactPhoto}
-    alt="Ruby painting beside a bouquet of flowers"
-    widths={[240, 480, 640]}
+  <img
+    src={portraitSrc}
+    srcset={portraitSrcset}
     sizes="(max-width: 700px) 112px, (min-width: 1875px) 300px, 16vw"
-    quality={88}
+    alt="Ruby painting beside a bouquet of flowers"
+    width={portrait.width}
+    height={portrait.height}
     loading="lazy"
+    decoding="async"
   />
   <div>
     <h2 id="about-heading">Made by <span class="ruby-accent">Ruby</span>.</h2>
