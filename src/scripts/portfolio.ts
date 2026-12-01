@@ -140,8 +140,6 @@ let slideDesired: string[] = [];
 let slideLoadedWidth: number[] = [];
 let slideWidth = 0;
 let lastTrackWidth = 0;
-let lastSourceWidth = 0;
-let lastSourceHeight = 0;
 let railWidth = 0;
 let railThumbSize = 40;
 let viewportRect: RectBox = { left: 0, top: 0, width: 0, height: 0 };
@@ -555,6 +553,7 @@ function cancelScheduledFrame() {
 }
 
 function stickyTopBound() {
+  // .filter-controls::before renders the fixed --safe-top cover in global.css.
   const safeTop =
     Number.parseFloat(getComputedStyle(filterControls, "::before").height) || 0;
   const stickyBottom =
@@ -732,8 +731,6 @@ function cleanupLightbox() {
   slideLoadedWidth = [];
   slideWidth = 0;
   lastTrackWidth = 0;
-  lastSourceWidth = 0;
-  lastSourceHeight = 0;
   viewportRect = { left: 0, top: 0, width: 0, height: 0 };
   fitSize = { width: 0, height: 0 };
   unlockScroll?.();
@@ -1039,6 +1036,12 @@ function liveTrackTransform() {
   return { x: matrix.m41, y: matrix.m42 };
 }
 
+function reconcileTrackWidth() {
+  if (!slideWidth || slideWidth === lastTrackWidth) return;
+  lastTrackWidth = slideWidth;
+  setTrackTransform(-activeIndex * slideWidth, 0, false);
+}
+
 function goToSlide(index: number, animate = true) {
   if (closingLightbox) return;
   const count = activeButtons.length;
@@ -1058,6 +1061,7 @@ function goToSlide(index: number, animate = true) {
   const distance = Math.abs(-target * slideWidth - from) / slideWidth;
   resetZoom(false);
   setActiveState(target);
+  lastTrackWidth = slideWidth;
   if (jumpSteps > 1) {
     // Long jumps (Home/End or distant rail click) cut directly instead of
     // gliding across unloaded intermediate slides.
@@ -1077,6 +1081,7 @@ function goToSlide(index: number, animate = true) {
 
 // Finish a slide change that a press interrupted without dragging.
 function settleTrack(duration?: number) {
+  lastTrackWidth = slideWidth;
   const target = -activeIndex * slideWidth;
   const distance =
     Math.abs(target - liveTrackTransform().x) / Math.max(1, slideWidth);
@@ -1373,8 +1378,6 @@ for (const button of imageButtons) {
     lightbox.focus({ preventScroll: true });
     refreshLightboxMetrics();
     lastTrackWidth = slideWidth;
-    lastSourceWidth = slideWidth;
-    lastSourceHeight = viewportRect.height;
     setActiveState(activeIndex, "auto");
     setTrackTransform(-activeIndex * slideWidth, 0, false);
     if (!reducedMotion.matches) animateLightbox(true);
@@ -1490,6 +1493,7 @@ lightboxStage.addEventListener("dblclick", (event) => {
   // Touch double-tap is handled directly in pointerup to avoid double-firing.
   if (performance.now() - lastTouchEndTime < 450) return;
   // Settle any interrupted slide transition so the zoom anchor matches the centred image.
+  lastTrackWidth = slideWidth;
   setTrackTransform(-activeIndex * slideWidth, 0, false);
   const x = event.clientX - (viewportRect.left + viewportRect.width / 2);
   const y = event.clientY - (viewportRect.top + viewportRect.height / 2);
@@ -1562,10 +1566,10 @@ lightbox.addEventListener(
     const target = event.target;
     if (target instanceof Element && target.closest(".lightbox-rail")) return;
 
-    // When zoomed in, pan only when the wheel event targets the artwork stage so
-    // overflowing captions on short/zoomed viewports can still scroll normally.
+    // When zoomed in, pan across the viewer except over overflowing captions or
+    // the rail so captions on short/zoomed viewports can still scroll normally.
     if (zoomLevel > 1) {
-      if (target instanceof Element && target.closest(".lightbox-image-stage")) {
+      if (!(target instanceof Element && target.closest("figcaption"))) {
         event.preventDefault();
         panX -= dx;
         panY -= dy;
@@ -1778,6 +1782,7 @@ lightbox.addEventListener("pointerup", (event) => {
       pinch = null;
       gesture = null;
       setDraggingFlag(false);
+      reconcileTrackWidth();
       if (zoomLevel > 1 && zoomLevel < 1.1) resetZoom(true);
     }
     return;
@@ -1821,6 +1826,7 @@ lightbox.addEventListener("pointerup", (event) => {
       lastTouchTap = null;
       suppressClickUntil = now + 450;
       // Settle any interrupted slide transition before zooming so the image stays centred.
+      lastTrackWidth = slideWidth;
       setTrackTransform(-activeIndex * slideWidth, 0, false);
       const x = event.clientX - (viewportRect.left + viewportRect.width / 2);
       const y = event.clientY - (viewportRect.top + viewportRect.height / 2);
@@ -1849,6 +1855,7 @@ lightbox.addEventListener("pointerup", (event) => {
   }
 
   if (zoomLevel > 1) {
+    reconcileTrackWidth();
     const beforeX = panX;
     const beforeY = panY;
     clampPan();
@@ -1884,10 +1891,10 @@ lightbox.addEventListener("pointerup", (event) => {
   settleTrack(220);
 });
 
-function clearActivePointers() {
+function clearActivePointers(settle = true) {
   const interrupted = Boolean(gesture) && zoomLevel === 1;
-  if (gesture?.moved) {
-    cancelledPointerId = gesture.id;
+  if (gesture || wakePointerId !== null) {
+    cancelledPointerId = gesture?.id ?? wakePointerId;
     suppressClickUntil = performance.now() + 450;
   } else if (pinch) {
     suppressClickUntil = performance.now() + 450;
@@ -1899,16 +1906,21 @@ function clearActivePointers() {
   gesture = null;
   setDraggingFlag(false);
   lightboxBackdrop.style.opacity = "";
-  if (interrupted && lightbox.open) settleTrack();
+  if (settle && lightbox.open) {
+    if (interrupted) settleTrack();
+    else reconcileTrackWidth();
+  }
 }
 
 lightbox.addEventListener("pointercancel", (event) => {
   activePointers.delete(event.pointerId);
   if (wakePointerId === event.pointerId) wakePointerId = null;
+  if (cancelledPointerId === event.pointerId) cancelledPointerId = null;
   if (pinch && activePointers.size < 2) {
     cancelScheduledFrame();
     pinch = null;
     setDraggingFlag(false);
+    reconcileTrackWidth();
     if (zoomLevel > 1 && zoomLevel < 1.1) resetZoom(true);
   }
   if (gesture && event.pointerId === gesture.id) {
@@ -1981,6 +1993,8 @@ const lightboxResize = new ResizeObserver(() => {
   lightboxResizeFrame = window.requestAnimationFrame(() => {
     lightboxResizeFrame = 0;
     if (!lightbox.open || closingLightbox || !imgEls.length) return;
+    const prevWidth = slideWidth;
+    const prevHeight = viewportRect.height;
     refreshLightboxMetrics();
     // If responsive CSS hid the rail while a thumbnail had focus, pull focus back
     // into the dialog without stealing focus from non-keyboard users.
@@ -1999,7 +2013,7 @@ const lightboxResize = new ResizeObserver(() => {
         : 0;
       if (widthDelta > 1) {
         // Drop active drags measured against the old width, then realign.
-        clearActivePointers();
+        clearActivePointers(false);
         lastTrackWidth = slideWidth;
         setTrackTransform(-activeIndex * slideWidth, 0, false);
       } else if (!gesture && !pinch) {
@@ -2008,14 +2022,9 @@ const lightboxResize = new ResizeObserver(() => {
         setTrackTransform(-activeIndex * slideWidth, 0, false);
       }
     }
-    // Re-evaluate responsive image tier on any viewport growth (even 1px steps);
-    // assignSlideSource short-circuits synchronously when already at/above tier.
-    if (
-      slideWidth > lastSourceWidth ||
-      viewportRect.height > lastSourceHeight
-    ) {
-      lastSourceWidth = Math.max(lastSourceWidth, slideWidth);
-      lastSourceHeight = Math.max(lastSourceHeight, viewportRect.height);
+    // Re-evaluate responsive image tier on any growth relative to the previous
+    // measured size (handles both 1px steps and shrink-then-maximize round-trips).
+    if (slideWidth > prevWidth || viewportRect.height > prevHeight) {
       syncSlideSources(activeIndex);
     }
     updateRail(activeIndex, "auto");

@@ -77,9 +77,10 @@ function categorySizesFor(ratio: number, includeAuto: boolean) {
 function gridSizesFor(ratio: number, selected: boolean) {
   if (selected) {
     const cappedPx = Math.round(ratio * 640);
+    const shortVh = Math.min(92, Math.round(ratio * 64));
     const landscapeVw = Math.min(48, Math.round((ratio / 2.9122) * 91));
     const portraitVw = Math.min(92, Math.round((ratio / 1.45) * 92));
-    return `(max-width: 19.99em) 90vw, (min-width: 132.5em) ${cappedPx}px, (min-aspect-ratio: 2/1) and (min-width: 44em) ${landscapeVw}vw, (min-width: 1200px) ${cappedPx}px, ${portraitVw}vw`;
+    return `(max-width: 19.99em) 90vw, (max-height: 500px) ${shortVh}vh, (min-width: 132.5em) ${cappedPx}px, (min-aspect-ratio: 2/1) and (min-width: 44em) ${landscapeVw}vw, (min-width: 1200px) ${cappedPx}px, ${portraitVw}vw`;
   }
   return categorySizesFor(ratio, true);
 }
