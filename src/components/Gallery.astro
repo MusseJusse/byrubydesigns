@@ -1,48 +1,43 @@
 ---
-import type { ImageMetadata } from "astro";
-import { getImage, Image } from "astro:assets";
-import { galleryCategories, type GalleryArtwork } from "../data/artwork";
-import paintingTable from "../assets/artwork/contact/painting-table.webp";
 import {
-  GRID_WIDTH_LADDER,
-  VERCEL_SIZES,
+  galleryCategories,
+  selectedArtworkIds,
+  studioFeature,
+  type GalleryArtwork,
+} from "../data/artwork";
+import { getMedia, type MediaId } from "../data/media";
+import {
+  GRID_MAX_WIDTH,
+  GRID_MIN_WIDTH,
+  buildSrcset,
+  compactFallbackWidthsFor,
+  fallbackSrcWidthFor,
   gridWidthsFor,
-  imageVariantUrl,
-  snapToConfiguredSize,
-} from "../scripts/image-tiers";
+  mediaBaseUrl,
+  mediaUrl,
+} from "../scripts/media";
 
-const images = import.meta.glob<ImageMetadata>(
-  "/src/assets/artwork/**/*.webp",
-  { eager: true, import: "default" },
-);
-const selectedPaths = [
-  "/src/assets/artwork/tattoo/IMG_1163.webp",
-  "/src/assets/artwork/paintings/painting-02.webp",
-  "/src/assets/artwork/tattoo/IMG_6601.webp",
-];
+const selectedSet = new Set<MediaId>(selectedArtworkIds);
 
 const artwork = galleryCategories.flatMap((category) =>
-  category.items.map((item: GalleryArtwork) => {
-    const image = images[item.imagePath];
-    if (!image) throw new Error("Artwork file is missing: " + item.imagePath);
-    return {
-      ...item,
-      image,
-      category: category.id,
-      caption:
-        item.caption ??
-        (category.id === "paintings"
-          ? `Painting, ${item.year}`
-          : category.id === "drawings"
-            ? "Ballpoint pen"
-            : "Tattoo"),
-      selected: selectedPaths.includes(item.imagePath),
-    };
-  }),
+  category.items.map((item: GalleryArtwork) => ({
+    ...item,
+    media: getMedia(item.mediaId),
+    category: category.id,
+    caption:
+      item.caption ??
+      (category.id === "paintings"
+        ? `Painting, ${item.year}`
+        : category.id === "drawings"
+          ? "Ballpoint pen"
+          : "Tattoo"),
+    selected: selectedSet.has(item.mediaId),
+  })),
 );
-const selected = selectedPaths.map((path) => {
-  const item = artwork.find((candidate) => candidate.imagePath === path);
-  if (!item) throw new Error("Selected artwork is missing: " + path);
+
+const selected = selectedArtworkIds.map((id) => {
+  const item = artwork.find((candidate) => candidate.mediaId === id);
+  if (!item) throw new Error("Selected artwork is missing: " + id);
   return item;
 });
 
@@ -57,73 +52,55 @@ function categorySizesFor(ratio: number, includeAuto: boolean) {
   return `${prefix}(max-height: 500px) ${shortVh}vh, (max-width: 479px) 46vw, (max-width: 767px) 32vw, (min-width: 1800px) ${cappedPx}px, ${desktopVw}vw`;
 }
 
-function gridSizesFor(ratio: number, selected: boolean) {
-  if (selected) {
+function gridSizesFor(ratio: number, isSelected: boolean) {
+  if (isSelected) {
     const cappedPx = Math.round(ratio * 640);
     const shortVh = Math.min(92, Math.round(ratio * 64));
     const landscapeVw = Math.min(48, Math.round((ratio / 2.9122) * 91));
     const portraitVw = Math.min(92, Math.round((ratio / 1.45) * 92));
-    return `(max-width: 19.99em) 90vw, (max-height: 500px) ${shortVh}vh, (min-width: 132.5em) ${cappedPx}px, (min-aspect-ratio: 2/1) and (min-width: 44em) ${landscapeVw}vw, (min-width: 1200px) ${cappedPx}px, ${portraitVw}vw`;
+    return `(max-width: 19.99em) 90vw, (max-height: 999px) and (min-aspect-ratio: 11/10) ${shortVh}vh, (max-height: 500px) ${shortVh}vh, (min-width: 132.5em) ${cappedPx}px, (min-aspect-ratio: 2/1) and (min-width: 44em) ${landscapeVw}vw, (min-width: 1200px) ${cappedPx}px, ${portraitVw}vw`;
   }
   return categorySizesFor(ratio, true);
 }
 
-const items = await Promise.all(
-  [
-    ...selected,
-    {
-      title: "At the painting table",
-      image: paintingTable,
-      category: "studio",
-      caption: "Studio photograph",
-      selected: true,
-      medium: undefined,
-      year: undefined,
-      dimensions: undefined,
-    },
-    ...artwork.filter((item) => !item.selected),
-  ].map(async (item) => {
-    const ratio = item.image.width / item.image.height;
-    let fallbackSrc: string | undefined;
-    let fallbackSrcset: string | undefined;
-    if (!item.selected) {
-      const fallbackWidth = snapToConfiguredSize(item.image.width, 720);
-      const desktopWidth = snapToConfiguredSize(item.image.width, 1080);
-      fallbackSrc = (
-        await getImage({
-          src: item.image,
-          width: fallbackWidth,
-          format: "webp",
-          quality: 80,
-        })
-      ).src;
-      const compactWidths = Array.from(
-        new Set(
-          [480, desktopWidth].map((w) =>
-            fallbackSrc!.startsWith("/_image?")
-              ? Math.min(w, item.image.width)
-              : w,
-          ),
-        ),
-      );
-      fallbackSrcset = compactWidths
-        .map((w) => `${imageVariantUrl(fallbackSrc!, w)} ${w}w`)
-        .join(", ");
-    }
-    return {
-      ...item,
-      ratio,
-      gridWidths: gridWidthsFor(item.image.width),
-      gridSizes: gridSizesFor(ratio, Boolean(item.selected)),
-      fallbackSrc,
-      fallbackSrcset,
-      categorySizes:
-        item.selected && item.category !== "studio"
-          ? categorySizesFor(ratio, false)
-          : undefined,
-    };
-  }),
-);
+const items = [
+  ...selected,
+  {
+    ...studioFeature,
+    media: getMedia(studioFeature.mediaId),
+    category: "studio",
+    selected: true,
+    medium: undefined,
+    year: undefined,
+    dimensions: undefined,
+  },
+  ...artwork.filter((item) => !item.selected),
+].map((item) => {
+  const { width, height, hash, widths } = item.media;
+  const ratio = width / height;
+  const prefix = mediaBaseUrl(item.mediaId, hash);
+  const gridWidths = gridWidthsFor(widths);
+  const srcWidth = item.selected
+    ? gridWidths[gridWidths.length - 1]
+    : fallbackSrcWidthFor(widths);
+  const srcsetWidths = item.selected
+    ? gridWidths
+    : compactFallbackWidthsFor(widths);
+
+  return {
+    ...item,
+    ratio,
+    src: mediaUrl(item.mediaId, hash, srcWidth),
+    srcset: buildSrcset(prefix, srcsetWidths),
+    mediaWidthsAttr: widths.join(","),
+    gridSizes: gridSizesFor(ratio, Boolean(item.selected)),
+    categorySizes:
+      item.selected && item.category !== "studio"
+        ? categorySizesFor(ratio, false)
+        : undefined,
+  };
+});
+
 const filters = [
   {
     id: "selected",
@@ -133,7 +110,7 @@ const filters = [
     intro: ["A few favourites: tattoos, paintings, and work in progress."],
   },
   ...["tattoo", "paintings", "drawings"].map((id) => {
-    const category = galleryCategories.find((category) => category.id === id);
+    const category = galleryCategories.find((candidate) => candidate.id === id);
     if (!category) throw new Error("Gallery category is missing: " + id);
     return {
       id,
@@ -215,32 +192,24 @@ const filters = [
                 data-lightbox-open
                 aria-label={`View full image of ${item.title}`}
               >
-                {item.selected ? (
-                  <Image
-                    src={item.image}
-                    alt={alt}
-                    widths={item.gridWidths}
-                    sizes={item.gridSizes}
-                    data-selected-sizes={
-                      item.categorySizes ? item.gridSizes : undefined
-                    }
-                    data-category-sizes={item.categorySizes}
-                    quality={80}
-                    loading="eager"
-                    fetchpriority={index === 0 ? "high" : undefined}
-                  />
-                ) : (
-                  <img
-                    src={item.fallbackSrc}
-                    srcset={item.fallbackSrcset}
-                    alt={alt}
-                    sizes={item.gridSizes}
-                    width={item.image.width}
-                    height={item.image.height}
-                    loading="lazy"
-                    decoding="async"
-                  />
-                )}
+                <img
+                  src={item.src}
+                  srcset={item.srcset}
+                  sizes={item.gridSizes}
+                  alt={alt}
+                  width={item.media.width}
+                  height={item.media.height}
+                  data-media-widths={item.mediaWidthsAttr}
+                  data-selected-sizes={
+                    item.categorySizes ? item.gridSizes : undefined
+                  }
+                  data-category-sizes={item.categorySizes}
+                  loading={item.selected ? "eager" : "lazy"}
+                  fetchpriority={
+                    item.selected && index === 0 ? "high" : undefined
+                  }
+                  decoding="async"
+                />
               </button>
               <figcaption>
                 <span class="artwork-title">{item.title}</span>
@@ -253,7 +222,7 @@ const filters = [
       }
     </div>
   </div>
-<script is:inline define:vars={{ GRID_WIDTH_LADDER, VERCEL_SIZES }}>
+<script is:inline define:vars={{ GRID_MIN_WIDTH, GRID_MAX_WIDTH }}>
 const hash = location.hash.slice(1);
 if (hash && hash !== "selected") {
   const esc = CSS.escape(hash);
@@ -271,15 +240,19 @@ if (hash && hash !== "selected") {
       for (let i = 0; i < visible.length; i += 1) {
         const img = visible[i];
         const src = img.getAttribute("src") || "";
-        if (img.closest("figure")?.getAttribute("data-selected") !== "true" && /[?&]w=\d+/.test(src)) {
-          const natW = Number(img.getAttribute("width")) || 1440;
-          const cap = src.startsWith("/_image?")
-            ? Math.min(natW, 1440)
-            : (VERCEL_SIZES.find((s) => s >= Math.min(natW, 1440)) ?? 1440);
-          const widths = GRID_WIDTH_LADDER.filter((w) => w < cap);
-          widths.push(cap);
-          img.setAttribute("srcset", widths.map((w) => `${src.replace(/([?&]w=)\d+/, `$1${w}`)} ${w}w`).join(", "));
-          img.setAttribute("data-srcset-hydrated", "1");
+        const rawWidths = img.getAttribute("data-media-widths") || "";
+        if (img.closest("figure")?.getAttribute("data-selected") !== "true" && src && rawWidths) {
+          const prefix = src.slice(0, src.lastIndexOf("/") + 1);
+          const parsed = rawWidths
+            .split(",")
+            .map(Number)
+            .filter((w) => Number.isFinite(w) && w > 0);
+          const inRange = parsed.filter((w) => w >= GRID_MIN_WIDTH && w <= GRID_MAX_WIDTH);
+          const widths = inRange.length ? inRange : parsed.slice(-1);
+          if (prefix && widths.length) {
+            img.setAttribute("srcset", widths.map((w) => `${prefix}${w} ${w}w`).join(", "));
+            img.setAttribute("data-srcset-hydrated", "1");
+          }
         }
         if (i < 4) {
           const catSizes = img.getAttribute("data-category-sizes");

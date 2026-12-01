@@ -2,9 +2,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
+import mediaOrigin from "../src/data/media-origin.json" with { type: "json" };
+import { getCloudflareAuth, r2Get } from "./lib/cloudflare.mjs";
 
 const MARK = "src/assets/brand/ruby-mark.webp";
-const OG_SOURCE = "src/assets/artwork/paintings/painting-02.webp";
+const OG_MEDIA_ID = "painting-02";
+const MANIFEST = "src/data/media-manifest.json";
 const OUT = "public";
 const PAPER = { r: 232, g: 232, b: 229 };
 
@@ -81,7 +84,40 @@ for (const size of ICON_SIZES) {
   await fs.writeFile(path.join(OUT, name), await icon(size, PAPER));
 }
 
-const og = await sharp(OG_SOURCE)
+async function loadOgSource() {
+  if (process.env.OG_SOURCE) {
+    return fs.readFile(process.env.OG_SOURCE);
+  }
+  const manifest = JSON.parse(await fs.readFile(MANIFEST, "utf8"));
+  const entry = manifest.items[OG_MEDIA_ID];
+  if (!entry) {
+    throw new Error(`Missing "${OG_MEDIA_ID}" in ${MANIFEST}`);
+  }
+  const auth = await getCloudflareAuth({ optional: true });
+  if (auth) {
+    const masterKey =
+      entry.masterKey || `masters/${OG_MEDIA_ID}.${entry.masterExt || "webp"}`;
+    return r2Get(auth, masterKey);
+  }
+  const width = entry.widths?.[entry.widths.length - 1];
+  if (!width) {
+    throw new Error(`No widths recorded for "${OG_MEDIA_ID}" in ${MANIFEST}`);
+  }
+  const origin = (
+    process.env.PUBLIC_MEDIA_ORIGIN ||
+    process.env.MEDIA_ORIGIN ||
+    mediaOrigin.origin
+  ).replace(/\/+$/, "");
+  const url = `${origin}/art/${OG_MEDIA_ID}/${entry.hash}/${width}.webp`;
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch OG source from ${url} (${res.status})`);
+  }
+  return Buffer.from(await res.arrayBuffer());
+}
+
+const og = await sharp(await loadOgSource())
+  .rotate()
   .resize(1200, 630, { fit: "cover", position: sharp.strategy.attention })
   .jpeg({ quality: 82, mozjpeg: true })
   .toBuffer();

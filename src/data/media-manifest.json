@@ -1,0 +1,709 @@
+{
+  "items": {
+    "about-ruby-painting": {
+      "hash": "c93325887f",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/about-ruby-painting/c93325887f.webp",
+      "masterExt": "webp"
+    },
+    "drawing-01": {
+      "hash": "69cf4113ad",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/drawing-01/69cf4113ad.webp",
+      "masterExt": "webp"
+    },
+    "drawing-02": {
+      "hash": "3fb5e26e3c",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/drawing-02/3fb5e26e3c.webp",
+      "masterExt": "webp"
+    },
+    "drawing-03": {
+      "hash": "f0e6232c7d",
+      "width": 1440,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1440
+      ],
+      "masterKey": "masters/drawing-03/f0e6232c7d.webp",
+      "masterExt": "webp"
+    },
+    "drawing-04": {
+      "hash": "cb4fa18567",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/drawing-04/cb4fa18567.webp",
+      "masterExt": "webp"
+    },
+    "drawing-05": {
+      "hash": "5c0e482d90",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/drawing-05/5c0e482d90.webp",
+      "masterExt": "webp"
+    },
+    "drawing-06": {
+      "hash": "18307cc651",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/drawing-06/18307cc651.webp",
+      "masterExt": "webp"
+    },
+    "drawing-07": {
+      "hash": "f88db6cb96",
+      "width": 1440,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1440
+      ],
+      "masterKey": "masters/drawing-07/f88db6cb96.webp",
+      "masterExt": "webp"
+    },
+    "drawing-08": {
+      "hash": "ca195e18b5",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/drawing-08/ca195e18b5.webp",
+      "masterExt": "webp"
+    },
+    "drawing-10": {
+      "hash": "767f9d9317",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/drawing-10/767f9d9317.webp",
+      "masterExt": "webp"
+    },
+    "drawing-11": {
+      "hash": "4b9aab0c6a",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/drawing-11/4b9aab0c6a.webp",
+      "masterExt": "webp"
+    },
+    "drawing-12": {
+      "hash": "a2621c7cd5",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/drawing-12/a2621c7cd5.webp",
+      "masterExt": "webp"
+    },
+    "drawing-13": {
+      "hash": "b78a351267",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/drawing-13/b78a351267.webp",
+      "masterExt": "webp"
+    },
+    "drawing-15": {
+      "hash": "11c0d569ac",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/drawing-15/11c0d569ac.webp",
+      "masterExt": "webp"
+    },
+    "drawing-16": {
+      "hash": "36705e5432",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/drawing-16/36705e5432.webp",
+      "masterExt": "webp"
+    },
+    "drawing-17": {
+      "hash": "e0449fdd2a",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/drawing-17/e0449fdd2a.webp",
+      "masterExt": "webp"
+    },
+    "drawing-18": {
+      "hash": "e1ec58ec83",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/drawing-18/e1ec58ec83.webp",
+      "masterExt": "webp"
+    },
+    "drawing-19": {
+      "hash": "9b06db1031",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/drawing-19/9b06db1031.webp",
+      "masterExt": "webp"
+    },
+    "drawing-20": {
+      "hash": "98e0c6258a",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/drawing-20/98e0c6258a.webp",
+      "masterExt": "webp"
+    },
+    "drawing-21": {
+      "hash": "08a9424118",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/drawing-21/08a9424118.webp",
+      "masterExt": "webp"
+    },
+    "drawing-25": {
+      "hash": "7bfe433315",
+      "width": 1800,
+      "height": 1546,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1440,
+        1800
+      ],
+      "masterKey": "masters/drawing-25/7bfe433315.webp",
+      "masterExt": "webp"
+    },
+    "drawing-26": {
+      "hash": "4863cf5fb6",
+      "width": 1800,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1440,
+        1800
+      ],
+      "masterKey": "masters/drawing-26/4863cf5fb6.webp",
+      "masterExt": "webp"
+    },
+    "drawing-27": {
+      "hash": "4741c217e2",
+      "width": 1800,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1440,
+        1800
+      ],
+      "masterKey": "masters/drawing-27/4741c217e2.webp",
+      "masterExt": "webp"
+    },
+    "painting-01": {
+      "hash": "e2d75fcc8d",
+      "width": 1273,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1273
+      ],
+      "masterKey": "masters/painting-01/e2d75fcc8d.webp",
+      "masterExt": "webp"
+    },
+    "painting-02": {
+      "hash": "3eaa7660d8",
+      "width": 1044,
+      "height": 1501,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1044
+      ],
+      "masterKey": "masters/painting-02/3eaa7660d8.webp",
+      "masterExt": "webp"
+    },
+    "painting-03": {
+      "hash": "43383d0987",
+      "width": 1055,
+      "height": 1510,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1055
+      ],
+      "masterKey": "masters/painting-03/43383d0987.webp",
+      "masterExt": "webp"
+    },
+    "painting-04": {
+      "hash": "8ac387bbfd",
+      "width": 1080,
+      "height": 1080,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080
+      ],
+      "masterKey": "masters/painting-04/8ac387bbfd.webp",
+      "masterExt": "webp"
+    },
+    "painting-05": {
+      "hash": "04cde0d329",
+      "width": 1080,
+      "height": 1080,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080
+      ],
+      "masterKey": "masters/painting-05/04cde0d329.webp",
+      "masterExt": "webp"
+    },
+    "painting-06": {
+      "hash": "a4e3482d7f",
+      "width": 1080,
+      "height": 1080,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080
+      ],
+      "masterKey": "masters/painting-06/a4e3482d7f.webp",
+      "masterExt": "webp"
+    },
+    "painting-07": {
+      "hash": "423f356c2c",
+      "width": 1800,
+      "height": 1273,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1440,
+        1800
+      ],
+      "masterKey": "masters/painting-07/423f356c2c.webp",
+      "masterExt": "webp"
+    },
+    "painting-08": {
+      "hash": "2b860bde82",
+      "width": 1130,
+      "height": 1412,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1130
+      ],
+      "masterKey": "masters/painting-08/2b860bde82.webp",
+      "masterExt": "webp"
+    },
+    "painting-09": {
+      "hash": "49cf67fd4b",
+      "width": 1297,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1297
+      ],
+      "masterKey": "masters/painting-09/49cf67fd4b.webp",
+      "masterExt": "webp"
+    },
+    "painting-10": {
+      "hash": "eb22497b52",
+      "width": 1273,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1273
+      ],
+      "masterKey": "masters/painting-10/eb22497b52.webp",
+      "masterExt": "webp"
+    },
+    "studio-painting-table": {
+      "hash": "c0f8254a1c",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/studio-painting-table/c0f8254a1c.webp",
+      "masterExt": "webp"
+    },
+    "tattoo-bird-in-flight": {
+      "hash": "c18884fde3",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/tattoo-bird-in-flight/c18884fde3.webp",
+      "masterExt": "webp"
+    },
+    "tattoo-butterfly": {
+      "hash": "dcdfae8a73",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/tattoo-butterfly/dcdfae8a73.webp",
+      "masterExt": "webp"
+    },
+    "tattoo-floral-arrangement": {
+      "hash": "c334c4e30d",
+      "width": 1440,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1440
+      ],
+      "masterKey": "masters/tattoo-floral-arrangement/c334c4e30d.webp",
+      "masterExt": "webp"
+    },
+    "tattoo-floral-back-piece": {
+      "hash": "500a828e89",
+      "width": 1200,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1200
+      ],
+      "masterKey": "masters/tattoo-floral-back-piece/500a828e89.webp",
+      "masterExt": "webp"
+    },
+    "tattoo-hibiscus-and-sunflower": {
+      "hash": "8d91696142",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/tattoo-hibiscus-and-sunflower/8d91696142.webp",
+      "masterExt": "webp"
+    },
+    "tattoo-inkdependent-studio-1": {
+      "hash": "94cd4265e1",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/tattoo-inkdependent-studio-1/94cd4265e1.webp",
+      "masterExt": "webp"
+    },
+    "tattoo-inkdependent-studio-2": {
+      "hash": "f24dc01f03",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/tattoo-inkdependent-studio-2/f24dc01f03.webp",
+      "masterExt": "webp"
+    },
+    "tattoo-iris-memorial": {
+      "hash": "27cb942d03",
+      "width": 1200,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1200
+      ],
+      "masterKey": "masters/tattoo-iris-memorial/27cb942d03.webp",
+      "masterExt": "webp"
+    },
+    "tattoo-kereru": {
+      "hash": "dd506311e1",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/tattoo-kereru/dd506311e1.webp",
+      "masterExt": "webp"
+    },
+    "tattoo-peacock-butterfly": {
+      "hash": "82390ede90",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/tattoo-peacock-butterfly/82390ede90.webp",
+      "masterExt": "webp"
+    },
+    "tattoo-skull-and-rose": {
+      "hash": "2c5cc2507a",
+      "width": 1440,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1440
+      ],
+      "masterKey": "masters/tattoo-skull-and-rose/2c5cc2507a.webp",
+      "masterExt": "webp"
+    },
+    "tattoo-spotted-moth": {
+      "hash": "d7f9ffdf15",
+      "width": 1350,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1350
+      ],
+      "masterKey": "masters/tattoo-spotted-moth/d7f9ffdf15.webp",
+      "masterExt": "webp"
+    },
+    "tattoo-sun-and-moon": {
+      "hash": "397251af7d",
+      "width": 1800,
+      "height": 1800,
+      "widths": [
+        160,
+        360,
+        480,
+        720,
+        1080,
+        1440,
+        1800
+      ],
+      "masterKey": "masters/tattoo-sun-and-moon/397251af7d.webp",
+      "masterExt": "webp"
+    }
+  }
+}

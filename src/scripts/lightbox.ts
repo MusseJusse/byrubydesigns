@@ -1,5 +1,10 @@
 import lightboxCss from "../styles/lightbox.css?inline";
-import { imageVariantUrl, snapToConfiguredSize } from "./image-tiers";
+import {
+  lightboxWidthsFor,
+  mediaUrlPrefix,
+  mediaWidthFromUrl,
+  parseMediaWidths,
+} from "./media";
 
 export type LightboxDeps = {
   getActiveButtons: () => HTMLButtonElement[];
@@ -65,16 +70,8 @@ type SafariGestureEvent = Event & {
   clientY?: number;
 };
 
-const LIGHTBOX_WIDTH_LADDER = [720, 1080, 1440, 1800] as const;
 const RAIL_GAP = 6;
 const RAIL_PADDING_LEFT = 3;
-
-function lightboxWidthsFor(naturalWidth: number) {
-  const cap = snapToConfiguredSize(naturalWidth, 1800);
-  const widths: number[] = LIGHTBOX_WIDTH_LADDER.filter((w) => w < cap);
-  widths.push(cap);
-  return Array.from(new Set(widths));
-}
 
 let scrollLocks = 0;
 let restoreScroll: (() => void) | undefined;
@@ -247,6 +244,9 @@ export function createLightbox(deps: LightboxDeps): LightboxController {
     const width = Math.min(1800, rawW);
     const height = rawW > 1800 ? Math.round((width * rawH) / rawW) : rawH;
     const baseSrc = img?.getAttribute("src") ?? "";
+    const prefix = mediaUrlPrefix(baseSrc);
+    const widths = parseMediaWidths(img?.dataset.mediaWidths);
+    const thumbWidth = widths[0];
     const meta: ArtworkMeta = {
       title:
         caption?.querySelector(".artwork-title")?.textContent?.trim() ||
@@ -257,7 +257,7 @@ export function createLightbox(deps: LightboxDeps): LightboxController {
         caption?.querySelector(".artwork-size")?.textContent?.trim() || "",
       width,
       height,
-      thumbSrc: baseSrc ? imageVariantUrl(baseSrc, 128, 75) : "",
+      thumbSrc: prefix && thumbWidth ? `${prefix}${thumbWidth}` : baseSrc,
     };
     metaCache.set(button, meta);
     return meta;
@@ -270,18 +270,17 @@ export function createLightbox(deps: LightboxDeps): LightboxController {
     if (cached) return cached;
     const img = button.querySelector("img");
     const baseSrc = img?.getAttribute("src") ?? "";
-    const rawW = Number(img?.getAttribute("width")) || 1800;
-    let parsed: LightboxCandidate[] = [];
-    if (baseSrc) {
-      const seen = new Set<string>();
-      parsed = lightboxWidthsFor(rawW)
-        .map((width) => ({ width, src: imageVariantUrl(baseSrc, width, 82) }))
-        .filter((entry) => {
-          if (seen.has(entry.src)) return false;
-          seen.add(entry.src);
-          return true;
-        });
-    }
+    const prefix = mediaUrlPrefix(baseSrc);
+    const widths = parseMediaWidths(img?.dataset.mediaWidths);
+    const parsed: LightboxCandidate[] =
+      prefix && widths.length
+        ? lightboxWidthsFor(widths).map((width) => ({
+            width,
+            src: `${prefix}${width}`,
+          }))
+        : baseSrc
+          ? [{ width: getMeta(button).width, src: baseSrc }]
+          : [];
     candidateCache.set(button, parsed);
     return parsed;
   }
@@ -343,7 +342,10 @@ export function createLightbox(deps: LightboxDeps): LightboxController {
   function warm(button: HTMLButtonElement) {
     if (isSaveDataEnabled()) return;
     const candidate = pickLightboxCandidate(button, 1);
-    if (candidate?.src) void decodeImageUrl(candidate.src, "low");
+    if (!candidate?.src) return;
+    const loadedGrid = loadedGridVariant(button);
+    if (loadedGrid && loadedGrid.width >= candidate.width) return;
+    void decodeImageUrl(candidate.src, "low");
   }
 
   function toggleFlag(attr: string, active: boolean) {
@@ -704,10 +706,22 @@ export function createLightbox(deps: LightboxDeps): LightboxController {
     img.alt = button.querySelector("img")?.alt ?? "";
   }
 
+  function loadedGridVariant(button: HTMLButtonElement) {
+    const thumb = button.querySelector<HTMLImageElement>("img");
+    if (!thumb?.complete || thumb.naturalWidth <= 0 || !thumb.currentSrc) {
+      return null;
+    }
+    const width = mediaWidthFromUrl(thumb.currentSrc);
+    if (width <= 0) return null;
+    decodedUrls.add(thumb.currentSrc);
+    return { src: thumb.currentSrc, width };
+  }
+
   function thumbnailFallbackSrc(button: HTMLButtonElement) {
     const thumb = button.querySelector<HTMLImageElement>("img");
     // Only reuse a grid image if it has already resolved a currentSrc; otherwise
-    // fall back to the tiny 128px thumb so unloaded lazy items never fetch 1440w.
+    // fall back to the smallest manifest variant (160w) so unloaded lazy items
+    // never trigger a full-size fetch.
     return thumb?.currentSrc || getMeta(button).thumbSrc;
   }
 
@@ -724,6 +738,21 @@ export function createLightbox(deps: LightboxDeps): LightboxController {
 
     // Never downgrade an already-loaded higher-resolution slide.
     if (slideLoadedWidth[index] >= candidate.width && img.getAttribute("src")) {
+      return;
+    }
+
+    // Reuse an already-decoded grid image synchronously when it meets or
+    // exceeds the requested tier, avoiding an extra decode or downgrade.
+    const loadedGrid = loadedGridVariant(button);
+    if (loadedGrid && loadedGrid.width >= candidate.width) {
+      slideDesired[index] = loadedGrid.src;
+      if (img.getAttribute("src") !== loadedGrid.src) {
+        img.src = loadedGrid.src;
+      }
+      slideLoadedWidth[index] = Math.max(
+        slideLoadedWidth[index] || 0,
+        loadedGrid.width,
+      );
       return;
     }
 
@@ -749,16 +778,26 @@ export function createLightbox(deps: LightboxDeps): LightboxController {
 
     // Ensure the slide displays an instant placeholder while the target decodes.
     if (!img.getAttribute("src")) {
-      const placeholder = thumbnailFallbackSrc(button);
-      if (placeholder) img.src = placeholder;
+      const placeholder = loadedGrid?.src || thumbnailFallbackSrc(button);
+      if (placeholder) {
+        img.src = placeholder;
+        if (loadedGrid) {
+          slideLoadedWidth[index] = Math.max(
+            slideLoadedWidth[index] || 0,
+            loadedGrid.width,
+          );
+        }
+      }
     }
 
     const ok = await decodeImageUrl(targetSrc, priority);
     if (!ok || !decodedUrls.has(targetSrc)) return;
     if (!lightbox.open || slideDesired[index] !== targetSrc) return;
     const current = imgEls[index];
-    if (!current || current.getAttribute("src") === targetSrc) return;
-    current.src = targetSrc;
+    if (!current) return;
+    if (current.getAttribute("src") !== targetSrc) {
+      current.src = targetSrc;
+    }
     slideLoadedWidth[index] = Math.max(
       slideLoadedWidth[index] || 0,
       candidate.width,
@@ -1005,8 +1044,8 @@ export function createLightbox(deps: LightboxDeps): LightboxController {
       thumb.alt = "";
       thumb.decoding = "async";
       thumb.loading = "lazy";
-      // Always use the dedicated 128px thumbnail so hidden/offscreen rail items
-      // never download full-resolution gallery files.
+      // Always use the smallest manifest variant (160w) so hidden/offscreen rail
+      // items never download full-resolution gallery files.
       const src = thumbSrc || thumbnailFallbackSrc(button);
       if (src) thumb.src = src;
       item.append(thumb);

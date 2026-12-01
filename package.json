@@ -10,7 +10,8 @@
     "dev": "astro dev",
     "build": "astro build",
     "preview": "astro preview",
-    "optimize:art": "node scripts/optimize-artwork.mjs",
+    "media:sync": "node scripts/media-sync.mjs",
+    "worker:deploy": "node scripts/worker-deploy.mjs",
     "generate:brand": "node scripts/generate-brand-assets.mjs",
     "check": "astro check",
     "astro": "astro"
