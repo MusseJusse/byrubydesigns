@@ -212,10 +212,15 @@ function parseArgs(argv) {
 async function acquireManifestLock() {
   await fs.mkdir(path.dirname(MANIFEST_PATH), { recursive: true });
   let handle;
+  let created = false;
   try {
     handle = await fs.open(LOCK_PATH, "wx");
+    created = true;
     await handle.writeFile(`${process.pid}\n`);
   } catch (err) {
+    if (created) {
+      await fs.rm(LOCK_PATH, { force: true }).catch(() => {});
+    }
     if (err?.code === "EEXIST") {
       throw new Error(
         `Another media:sync process holds ${LOCK_PATH}. Wait for it to finish (or remove the stale lock file) and retry.`,
@@ -278,10 +283,9 @@ async function runSync(args) {
   } else {
     const files = await collectFiles(args.inputs);
     if (!files.length) {
-      console.error(
+      throw new Error(
         "No input images found. Pass file/directory paths, --map, or --rebuild.",
       );
-      process.exit(1);
     }
     if (args.slug && files.length !== 1) {
       throw new Error("--slug can only be used with a single input file.");
