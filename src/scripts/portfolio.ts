@@ -122,6 +122,7 @@ let gesture: LightboxGesture | null = null;
 let pinch: LightboxPinch | null = null;
 let safariGestureStartZoom = 1;
 let wakePointerId: number | null = null;
+let cancelledPointerId: number | null = null;
 let suppressClickUntil = 0;
 let lastFocusInRail = false;
 let lastTouchTap: { time: number; x: number; y: number } | null = null;
@@ -139,6 +140,8 @@ let slideDesired: string[] = [];
 let slideLoadedWidth: number[] = [];
 let slideWidth = 0;
 let lastTrackWidth = 0;
+let lastSourceWidth = 0;
+let lastSourceHeight = 0;
 let railWidth = 0;
 let railThumbSize = 40;
 let viewportRect: RectBox = { left: 0, top: 0, width: 0, height: 0 };
@@ -455,8 +458,8 @@ for (const filter of filters) {
       () => warmCategoryFirstRow(filter.value),
       { passive: true },
     );
-    label.addEventListener("pointerenter", () => {
-      if (!finePointer.matches) return;
+    label.addEventListener("pointerenter", (event) => {
+      if (!finePointer.matches || event.pointerType !== "mouse") return;
       const timer = window.setTimeout(
         () => warmCategoryFirstRow(filter.value),
         80,
@@ -552,9 +555,13 @@ function cancelScheduledFrame() {
 }
 
 function stickyTopBound() {
-  return getComputedStyle(filterControls).position === "sticky"
-    ? Math.max(0, filterControls.getBoundingClientRect().bottom)
-    : 0;
+  const safeTop =
+    Number.parseFloat(getComputedStyle(filterControls, "::before").height) || 0;
+  const stickyBottom =
+    getComputedStyle(filterControls).position === "sticky"
+      ? Math.max(0, filterControls.getBoundingClientRect().bottom)
+      : 0;
+  return Math.max(safeTop, stickyBottom);
 }
 
 // Where the slide sits so it looks like the thumbnail it grows from.
@@ -704,6 +711,7 @@ function cleanupLightbox() {
   gesture = null;
   pinch = null;
   wakePointerId = null;
+  cancelledPointerId = null;
   suppressClickUntil = 0;
   lastFocusInRail = false;
   lastTouchTap = null;
@@ -724,6 +732,8 @@ function cleanupLightbox() {
   slideLoadedWidth = [];
   slideWidth = 0;
   lastTrackWidth = 0;
+  lastSourceWidth = 0;
+  lastSourceHeight = 0;
   viewportRect = { left: 0, top: 0, width: 0, height: 0 };
   fitSize = { width: 0, height: 0 };
   unlockScroll?.();
@@ -1338,8 +1348,8 @@ for (const button of imageButtons) {
     { passive: true },
   );
   button.addEventListener("focus", () => warmButtonFullImage(button));
-  button.addEventListener("pointerenter", () => {
-    if (!finePointer.matches) return;
+  button.addEventListener("pointerenter", (event) => {
+    if (!finePointer.matches || event.pointerType !== "mouse") return;
     const timer = window.setTimeout(() => warmButtonFullImage(button), 80);
     hoverWarmTimers.set(button, timer);
   });
@@ -1363,6 +1373,8 @@ for (const button of imageButtons) {
     lightbox.focus({ preventScroll: true });
     refreshLightboxMetrics();
     lastTrackWidth = slideWidth;
+    lastSourceWidth = slideWidth;
+    lastSourceHeight = viewportRect.height;
     setActiveState(activeIndex, "auto");
     setTrackTransform(-activeIndex * slideWidth, 0, false);
     if (!reducedMotion.matches) animateLightbox(true);
@@ -1386,6 +1398,7 @@ lightbox.addEventListener(
       noteActivity(true);
     } else {
       wakePointerId = null;
+      cancelledPointerId = null;
       suppressClickUntil = 0;
     }
   },
@@ -1549,15 +1562,18 @@ lightbox.addEventListener(
     const target = event.target;
     if (target instanceof Element && target.closest(".lightbox-rail")) return;
 
-    // When zoomed in, allow smooth two-finger panning without scrolling the page.
+    // When zoomed in, pan only when the wheel event targets the artwork stage so
+    // overflowing captions on short/zoomed viewports can still scroll normally.
     if (zoomLevel > 1) {
-      event.preventDefault();
-      panX -= dx;
-      panY -= dy;
-      clampPan();
-      pendingZoomApply = true;
-      scheduleFrame();
-      noteActivity();
+      if (target instanceof Element && target.closest(".lightbox-image-stage")) {
+        event.preventDefault();
+        panX -= dx;
+        panY -= dy;
+        clampPan();
+        pendingZoomApply = true;
+        scheduleFrame();
+        noteActivity();
+      }
       return;
     }
 
@@ -1724,11 +1740,15 @@ lightbox.addEventListener("pointermove", (event) => {
 lightbox.addEventListener("pointerup", (event) => {
   activePointers.delete(event.pointerId);
   const now = performance.now();
-  // Refresh click suppression from release time so long wake presses never
-  // expire before lift and accidentally dismiss or trigger hidden controls.
+  // Refresh click suppression from release time so long wake presses or drags
+  // cancelled by a mid-drag resize never close or trigger hidden controls.
   if (wakePointerId === event.pointerId) {
     suppressClickUntil = now + 450;
     wakePointerId = null;
+  }
+  if (cancelledPointerId === event.pointerId) {
+    suppressClickUntil = now + 450;
+    cancelledPointerId = null;
   }
   if (event.pointerType !== "mouse") lastTouchEndTime = now;
 
@@ -1866,6 +1886,12 @@ lightbox.addEventListener("pointerup", (event) => {
 
 function clearActivePointers() {
   const interrupted = Boolean(gesture) && zoomLevel === 1;
+  if (gesture?.moved) {
+    cancelledPointerId = gesture.id;
+    suppressClickUntil = performance.now() + 450;
+  } else if (pinch) {
+    suppressClickUntil = performance.now() + 450;
+  }
   cancelScheduledFrame();
   activePointers.clear();
   wakePointerId = null;
@@ -1950,13 +1976,11 @@ shortViewport.addEventListener("change", scheduleFilterMeasure);
 // Coalesced ResizeObserver on the actual lightbox viewport catches window resize,
 // mobile browser chrome shifts, orientation changes, and text-only zoom.
 const lightboxResize = new ResizeObserver(() => {
-  if (!lightbox.open || !imgEls.length) return;
+  if (!lightbox.open || closingLightbox || !imgEls.length) return;
   if (lightboxResizeFrame) return;
   lightboxResizeFrame = window.requestAnimationFrame(() => {
     lightboxResizeFrame = 0;
-    if (!lightbox.open || !imgEls.length) return;
-    const prevWidth = slideWidth;
-    const prevHeight = viewportRect.height;
+    if (!lightbox.open || closingLightbox || !imgEls.length) return;
     refreshLightboxMetrics();
     // If responsive CSS hid the rail while a thumbnail had focus, pull focus back
     // into the dialog without stealing focus from non-keyboard users.
@@ -1970,19 +1994,28 @@ const lightboxResize = new ResizeObserver(() => {
       lightboxClose.focus({ preventScroll: true });
     }
     if (slideWidth && slideWidth !== lastTrackWidth) {
-      // Realign on every width change (even 1px increments) so cumulative drift
-      // never pushes distant slides offscreen; drop active drags on larger shifts.
-      if (lastTrackWidth && Math.abs(slideWidth - lastTrackWidth) > 1) {
+      const widthDelta = lastTrackWidth
+        ? Math.abs(slideWidth - lastTrackWidth)
+        : 0;
+      if (widthDelta > 1) {
+        // Drop active drags measured against the old width, then realign.
         clearActivePointers();
+        lastTrackWidth = slideWidth;
+        setTrackTransform(-activeIndex * slideWidth, 0, false);
+      } else if (!gesture && !pinch) {
+        // Realign on 1px idle resizes without snapping an active drag mid-gesture.
+        lastTrackWidth = slideWidth;
+        setTrackTransform(-activeIndex * slideWidth, 0, false);
       }
-      lastTrackWidth = slideWidth;
-      setTrackTransform(-activeIndex * slideWidth, 0, false);
     }
-    // Re-evaluate responsive image tier when viewport grows or rotates.
+    // Re-evaluate responsive image tier on any viewport growth (even 1px steps);
+    // assignSlideSource short-circuits synchronously when already at/above tier.
     if (
-      slideWidth > prevWidth + 1 ||
-      viewportRect.height > prevHeight + 1
+      slideWidth > lastSourceWidth ||
+      viewportRect.height > lastSourceHeight
     ) {
+      lastSourceWidth = Math.max(lastSourceWidth, slideWidth);
+      lastSourceHeight = Math.max(lastSourceHeight, viewportRect.height);
       syncSlideSources(activeIndex);
     }
     updateRail(activeIndex, "auto");
