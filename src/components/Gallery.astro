@@ -38,6 +38,45 @@ const selected = selectedPaths.map((path) => {
   if (!item) throw new Error("Selected artwork is missing: " + path);
   return item;
 });
+const GRID_WIDTH_LADDER = [360, 480, 640, 720, 1080, 1200, 1440] as const;
+const LIGHTBOX_WIDTH_LADDER = [720, 1080, 1440, 1800] as const;
+const VERCEL_SIZES = [
+  360, 480, 640, 720, 1080, 1200, 1440, 1600, 1800,
+] as const;
+
+function snapToConfiguredSize(width: number, maxCap: number) {
+  const target = Math.min(width, maxCap);
+  return VERCEL_SIZES.find((size) => size >= target) ?? maxCap;
+}
+
+function gridWidthsFor(naturalWidth: number) {
+  const cap = snapToConfiguredSize(naturalWidth, 1440);
+  const widths = GRID_WIDTH_LADDER.filter((w) => w < cap);
+  widths.push(cap as (typeof GRID_WIDTH_LADDER)[number]);
+  return Array.from(new Set(widths));
+}
+
+function lightboxWidthsFor(naturalWidth: number) {
+  const cap = snapToConfiguredSize(naturalWidth, 1800);
+  const widths = LIGHTBOX_WIDTH_LADDER.filter((w) => w < cap);
+  widths.push(cap as (typeof LIGHTBOX_WIDTH_LADDER)[number]);
+  return Array.from(new Set(widths));
+}
+
+function gridSizesFor(ratio: number, selected: boolean) {
+  if (selected) {
+    const cappedPx = Math.round(ratio * 640);
+    const mobileVw = Math.min(92, Math.round((ratio / 1.45) * 92));
+    return `(min-width: 1200px) ${cappedPx}px, ${mobileVw}vw`;
+  }
+  const cappedPx = Math.round(ratio * 560);
+  const desktopVw = Math.min(72, Math.round(ratio * 38));
+  if (ratio > 1.1) {
+    return `auto, (max-width: 520px) 92vw, (min-width: 1800px) ${cappedPx}px, ${desktopVw}vw`;
+  }
+  return `auto, (max-width: 479px) 46vw, (max-width: 767px) 32vw, (min-width: 1800px) ${cappedPx}px, ${desktopVw}vw`;
+}
+
 const items = await Promise.all(
   [
     ...selected,
@@ -53,19 +92,51 @@ const items = await Promise.all(
     },
     ...artwork.filter((item) => !item.selected),
   ].map(async (item) => {
-    const lightboxWidth = Math.min(1600, item.image.width);
+    const ratio = item.image.width / item.image.height;
+    const lightboxWidth = Math.min(1800, item.image.width);
+    const lightboxWidths = lightboxWidthsFor(item.image.width);
+    const [railThumb, ...lightboxVariants] = await Promise.all([
+      getImage({
+        src: item.image,
+        width: 128,
+        format: "webp",
+        quality: 75,
+      }),
+      ...lightboxWidths.map((width) =>
+        getImage({
+          src: item.image,
+          width,
+          format: "webp",
+          quality: 82,
+        }),
+      ),
+    ]);
+    const seen = new Set<string>();
+    const lightboxSources = lightboxVariants
+      .map((variant, idx) => ({
+        width: lightboxWidths[idx],
+        src: variant.src,
+      }))
+      .filter((entry) => {
+        if (seen.has(entry.src)) return false;
+        seen.add(entry.src);
+        return true;
+      });
+    const full = lightboxSources[lightboxSources.length - 1];
     return {
       ...item,
+      ratio,
+      gridWidths: gridWidthsFor(item.image.width),
+      gridSizes: gridSizesFor(ratio, Boolean(item.selected)),
+      railThumbSrc: railThumb.src,
       lightboxWidth,
       lightboxHeight: Math.round(
         (lightboxWidth * item.image.height) / item.image.width,
       ),
-      lightbox: await getImage({
-        src: item.image,
-        width: lightboxWidth,
-        format: "webp",
-        quality: 80,
-      }),
+      lightboxFullSrc: full.src,
+      lightboxSourcesAttr: JSON.stringify(
+        lightboxSources.map((entry) => [entry.width, entry.src]),
+      ),
     };
   }),
 );
@@ -157,7 +228,9 @@ const filters = [
               <button
                 type="button"
                 data-lightbox-open
-                data-full-src={item.lightbox.src}
+                data-full-src={item.lightboxFullSrc}
+                data-lightbox-sources={item.lightboxSourcesAttr}
+                data-thumb-src={item.railThumbSrc}
                 data-full-width={item.lightboxWidth}
                 data-full-height={item.lightboxHeight}
                 data-title={item.title}
@@ -168,14 +241,8 @@ const filters = [
                 <Image
                   src={item.image}
                   alt={`${item.title}, ${item.caption.toLowerCase()}, by Ruby Smythe`}
-                  widths={[360, 720, 1080].filter(
-                    (width) => width <= item.image.width,
-                  )}
-                  sizes={
-                    item.selected
-                      ? "(max-width: 767px) 50vw, 46vw"
-                      : "(max-width: 767px) 50vw, 31vw"
-                  }
+                  widths={item.gridWidths}
+                  sizes={item.gridSizes}
                   quality={80}
                   loading={item.selected ? "eager" : "lazy"}
                   fetchpriority={index === 0 ? "high" : "auto"}
@@ -192,4 +259,32 @@ const filters = [
       }
     </div>
   </div>
+  <script is:inline>
+    (() => {
+      const hash = window.location.hash.slice(1);
+      if (!hash || hash === "selected") return;
+      const target = document.querySelector(
+        `input[name="artwork-filter"][value="${CSS.escape(hash)}"]`,
+      );
+      if (!(target instanceof HTMLInputElement)) return;
+      target.checked = true;
+      const grid = document.getElementById("artwork-grid");
+      if (!grid) return;
+      for (const img of grid.querySelectorAll(
+        'figure[data-selected="true"] img',
+      )) {
+        if (img.closest("figure")?.getAttribute("data-category") !== hash) {
+          img.setAttribute("loading", "lazy");
+          img.setAttribute("fetchpriority", "auto");
+        }
+      }
+      const visible = grid.querySelectorAll(
+        `figure[data-category="${CSS.escape(hash)}"] img`,
+      );
+      for (let i = 0; i < Math.min(4, visible.length); i += 1) {
+        visible[i].setAttribute("loading", "eager");
+        if (i === 0) visible[i].setAttribute("fetchpriority", "high");
+      }
+    })();
+  </script>
 </section>
