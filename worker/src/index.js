@@ -27,12 +27,29 @@ function acceptsAvif(acceptHeader) {
   return false;
 }
 
-function etagMatches(header, etag) {
+function etagMatches(header, etag, { strong = false } = {}) {
   if (!header || !etag) return false;
   if (header.trim() === "*") return true;
+  const target = etag.trim();
+  if (strong && target.startsWith("W/")) return false;
   const clean = (value) => value.trim().replace(/^W\//, "");
-  const target = clean(etag);
-  return header.split(",").some((candidate) => clean(candidate) === target);
+  return header.split(",").some((raw) => {
+    const candidate = raw.trim();
+    if (strong) return !candidate.startsWith("W/") && candidate === target;
+    return clean(candidate) === clean(target);
+  });
+}
+
+function preconditionStatus(request, etag) {
+  const ifMatch = request.headers.get("If-Match");
+  if (ifMatch && !etagMatches(ifMatch, etag, { strong: true })) {
+    return 412;
+  }
+  const ifNoneMatch = request.headers.get("If-None-Match");
+  if (ifNoneMatch && etagMatches(ifNoneMatch, etag)) {
+    return 304;
+  }
+  return null;
 }
 
 function buildStoredHeaders(format, etag, size) {
@@ -56,13 +73,13 @@ function finalizeHeaders(baseHeaders, { negotiated, shortTtl }) {
 
 function respondFromCached(cached, request, ctx, opts) {
   const headers = finalizeHeaders(cached.headers, opts);
-  const ifNoneMatch = request.headers.get("If-None-Match");
-  if (etagMatches(ifNoneMatch, headers.get("ETag"))) {
-    ctx.waitUntil(cached.body?.cancel() ?? Promise.resolve());
-    return new Response(null, { status: 304, headers });
+  const preStatus = preconditionStatus(request, headers.get("ETag"));
+  if (preStatus) {
+    ctx.waitUntil(cached.body?.cancel().catch(() => {}) ?? Promise.resolve());
+    return new Response(null, { status: preStatus, headers });
   }
   if (request.method === "HEAD") {
-    ctx.waitUntil(cached.body?.cancel() ?? Promise.resolve());
+    ctx.waitUntil(cached.body?.cancel().catch(() => {}) ?? Promise.resolve());
     return new Response(null, { status: cached.status, headers });
   }
   return new Response(cached.body, { status: cached.status, headers });
@@ -107,8 +124,13 @@ export default {
       });
     }
 
-    const ifNoneMatch = request.headers.get("If-None-Match");
     const isHead = request.method === "HEAD";
+    const ifMatch = request.headers.get("If-Match");
+    const ifNoneMatch = request.headers.get("If-None-Match");
+    const r2GetOptions =
+      ifNoneMatch && !ifMatch
+        ? { onlyIf: new Headers({ "If-None-Match": ifNoneMatch }) }
+        : undefined;
 
     let resolvedFormat = preferredFormat;
     let fellBackToWebp = false;
@@ -118,7 +140,7 @@ export default {
       const readObject = (fmt) =>
         isHead
           ? env.MEDIA.head(keyFor(fmt))
-          : env.MEDIA.get(keyFor(fmt), { onlyIf: request.headers });
+          : env.MEDIA.get(keyFor(fmt), r2GetOptions);
 
       object = await readObject(preferredFormat);
 
@@ -158,11 +180,12 @@ export default {
       shortTtl: fellBackToWebp,
     });
 
-    if (etagMatches(ifNoneMatch, object.httpEtag) || (!isHead && !("body" in object))) {
+    const preStatus = preconditionStatus(request, object.httpEtag);
+    if (preStatus || (!isHead && !("body" in object))) {
       if ("body" in object && object.body) {
         ctx.waitUntil(object.body.cancel().catch(() => {}));
       }
-      return new Response(null, { status: 304, headers: outHeaders });
+      return new Response(null, { status: preStatus ?? 304, headers: outHeaders });
     }
 
     if (isHead) {

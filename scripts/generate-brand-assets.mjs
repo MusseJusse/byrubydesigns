@@ -117,6 +117,7 @@ async function loadOgSource() {
 }
 
 const og = await sharp(await loadOgSource())
+  .rotate()
   .resize(1200, 630, { fit: "cover", position: sharp.strategy.attention })
   .jpeg({ quality: 82, mozjpeg: true })
   .toBuffer();

@@ -7,7 +7,7 @@ export type MediaEntry = {
   readonly width: number;
   readonly height: number;
   readonly widths: readonly number[];
-  readonly masterKey?: string;
+  readonly masterKey: string;
   readonly masterExt: string;
 };
 

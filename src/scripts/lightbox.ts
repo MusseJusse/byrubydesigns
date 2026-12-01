@@ -342,7 +342,10 @@ export function createLightbox(deps: LightboxDeps): LightboxController {
   function warm(button: HTMLButtonElement) {
     if (isSaveDataEnabled()) return;
     const candidate = pickLightboxCandidate(button, 1);
-    if (candidate?.src) void decodeImageUrl(candidate.src, "low");
+    if (!candidate?.src) return;
+    const loadedGrid = loadedGridVariant(button);
+    if (loadedGrid && loadedGrid.width >= candidate.width) return;
+    void decodeImageUrl(candidate.src, "low");
   }
 
   function toggleFlag(attr: string, active: boolean) {

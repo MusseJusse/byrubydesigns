@@ -64,16 +64,18 @@ export async function getCloudflareAuth({ optional = false } = {}) {
 
   let accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
   if (!accountId) {
-    const res = await fetch("https://api.cloudflare.com/client/v4/accounts", {
-      headers: { Authorization: `Bearer ${token}` },
+    const json = await withRetries("Cloudflare account lookup", async () => {
+      const res = await fetch("https://api.cloudflare.com/client/v4/accounts", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const text = await res.text();
+      if (!res.ok) {
+        const message = `Unable to resolve Cloudflare account ID (${res.status}): ${text.slice(0, 300)}`;
+        if (res.status >= 500 || res.status === 429) throw new Error(message);
+        throw new NonRetryableError(message);
+      }
+      return JSON.parse(text);
     });
-    const text = await res.text();
-    if (!res.ok) {
-      throw new Error(
-        `Unable to resolve Cloudflare account ID (${res.status}): ${text.slice(0, 300)}`,
-      );
-    }
-    const json = JSON.parse(text);
     if (!json.success || !json.result?.length) {
       throw new Error(
         `No Cloudflare accounts returned: ${JSON.stringify(json.errors ?? json)}`,

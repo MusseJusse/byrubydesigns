@@ -6,6 +6,7 @@ import sharp from "sharp";
 import { getCloudflareAuth, r2Get, r2Put } from "./lib/cloudflare.mjs";
 
 const MANIFEST_PATH = path.resolve("src/data/media-manifest.json");
+const LOCK_PATH = `${MANIFEST_PATH}.lock`;
 const SLUG_RE = /^[a-z0-9-]+$/;
 const BASE_WIDTHS = [160, 360, 480, 720, 1080, 1440, 1800];
 const MAX_WIDTH = 1800;
@@ -208,8 +209,38 @@ function parseArgs(argv) {
   return args;
 }
 
+async function acquireManifestLock() {
+  await fs.mkdir(path.dirname(MANIFEST_PATH), { recursive: true });
+  let handle;
+  try {
+    handle = await fs.open(LOCK_PATH, "wx");
+    await handle.writeFile(`${process.pid}\n`);
+  } catch (err) {
+    if (err?.code === "EEXIST") {
+      throw new Error(
+        `Another media:sync process holds ${LOCK_PATH}. Wait for it to finish (or remove the stale lock file) and retry.`,
+      );
+    }
+    throw err;
+  } finally {
+    await handle?.close();
+  }
+  return async () => {
+    await fs.rm(LOCK_PATH, { force: true });
+  };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  const releaseLock = args.dryRun ? null : await acquireManifestLock();
+  try {
+    await runSync(args);
+  } finally {
+    await releaseLock?.();
+  }
+}
+
+async function runSync(args) {
   const manifest = await readManifest();
   const auth = !args.dryRun || args.rebuild ? await getCloudflareAuth() : null;
 
