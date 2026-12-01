@@ -30,6 +30,7 @@ const lightboxPrevious = requireElement<HTMLButtonElement>(
 const lightboxNext = requireElement<HTMLButtonElement>("[data-lightbox-next]");
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
+const shortViewport = window.matchMedia("(max-height: 540px)");
 const skipLink = requireElement<HTMLAnchorElement>(".skip-link");
 
 // Enable immediate :active feedback on iOS Safari.
@@ -120,7 +121,9 @@ const activePointers = new Map<number, { x: number; y: number }>();
 let gesture: LightboxGesture | null = null;
 let pinch: LightboxPinch | null = null;
 let safariGestureStartZoom = 1;
-let suppressClick = false;
+let wakePointerId: number | null = null;
+let suppressClickUntil = 0;
+let lastFocusInRail = false;
 let lastTouchTap: { time: number; x: number; y: number } | null = null;
 let lastTouchEndTime = 0;
 let wheelAccumulator = 0;
@@ -275,7 +278,11 @@ function warmButtonFullImage(button: HTMLButtonElement) {
   if (candidate?.src) void decodeImageUrl(candidate.src, "low");
 }
 
-function promoteLazyImage(img: HTMLImageElement) {
+function promoteLazyImage(img: HTMLImageElement, categoryId: string) {
+  if (categoryId !== "selected") {
+    const catSizes = img.getAttribute("data-category-sizes");
+    if (catSizes) img.setAttribute("sizes", catSizes);
+  }
   if (img.loading !== "lazy") return;
   // Strip leading "auto, " before switching to eager so browsers keep the
   // explicit sizes fallback rather than defaulting to 100vw.
@@ -298,7 +305,7 @@ function warmCategoryFirstRow(categoryId: string) {
         : figure?.dataset.category === categoryId;
     if (!matches) continue;
     const img = button.querySelector("img");
-    if (img) promoteLazyImage(img);
+    if (img) promoteLazyImage(img, categoryId);
     promoted += 1;
     if (promoted >= 4) break;
   }
@@ -337,7 +344,7 @@ function measureFilterBarAndIndicator(animate: boolean) {
     Boolean(firstLabel && lastLabel) &&
     Math.abs(lastLabel.offsetTop - firstLabel.offsetTop) > 4;
   const isTall = wrapped || barHeight > window.innerHeight * 0.22;
-  const isSticky = !isTall && window.innerHeight > 540;
+  const isSticky = !isTall && !shortViewport.matches;
   const x = label.offsetLeft;
   const y = label.offsetTop + label.offsetHeight - 2;
   const width = label.offsetWidth;
@@ -370,7 +377,9 @@ function selectFilter(
   if (filter === renderedFilter) return;
   closeLightbox(true);
   stopCategoryMotion();
-  const scrollToGallery = resetScroll && gallery.getBoundingClientRect().top < 0;
+  const stickyTop = Number.parseFloat(getComputedStyle(filterControls).top) || 0;
+  const scrollToGallery =
+    resetScroll && gallery.getBoundingClientRect().top < stickyTop;
   filter.checked = true;
   renderedFilter = filter;
   warmCategoryFirstRow(filter.value);
@@ -673,6 +682,9 @@ function cleanupLightbox() {
   activePointers.clear();
   gesture = null;
   pinch = null;
+  wakePointerId = null;
+  suppressClickUntil = 0;
+  lastFocusInRail = false;
   lastTouchTap = null;
   setChromeHidden(false);
   setDraggingFlag(false);
@@ -698,6 +710,15 @@ function cleanupLightbox() {
 
 function restoreFocusAfterClose(targetButton: HTMLButtonElement | undefined) {
   if (!targetButton || !targetButton.isConnected) return;
+  const rect = targetButton.getBoundingClientRect();
+  const visible =
+    rect.bottom > 0 &&
+    rect.top < window.innerHeight &&
+    rect.right > 0 &&
+    rect.left < window.innerWidth;
+  if (!visible) {
+    targetButton.scrollIntoView({ block: "center", behavior: "instant" });
+  }
   targetButton.focus({ preventScroll: true });
 }
 
@@ -993,6 +1014,8 @@ function goToSlide(index: number, animate = true) {
     lightbox.removeAttribute("data-flipping");
   }
   cancelScheduledFrame();
+  window.clearTimeout(tapToggleTimer);
+  tapToggleTimer = undefined;
   const prevIndex = activeIndex;
   const target = Math.min(count - 1, Math.max(0, index));
   const jumpSteps = Math.abs(target - prevIndex);
@@ -1068,6 +1091,7 @@ function maxZoomForActive() {
 }
 
 function applyZoom(animate: boolean) {
+  pendingZoomApply = false;
   const zoom = currentZoom();
   if (!zoom) return;
   const transform = `translate3d(${panX}px, ${panY}px, 0) scale(${zoomLevel})`;
@@ -1163,7 +1187,7 @@ function startPinch() {
     startMidY:
       (first.y + second.y) / 2 - (viewportRect.top + viewportRect.height / 2),
   };
-  suppressClick = true;
+  suppressClickUntil = performance.now() + 450;
 }
 
 function updatePinch() {
@@ -1228,6 +1252,10 @@ function noteActivity(force = false) {
   if (reducedMotion.matches || !lightbox.open) return;
   const now = performance.now();
   if (!force && !chromeHidden && now - lastActivityTimestamp < 250) return;
+  if (force) {
+    window.clearTimeout(tapToggleTimer);
+    tapToggleTimer = undefined;
+  }
   lastActivityTimestamp = now;
   setChromeHidden(false);
   window.clearTimeout(chromeTimer);
@@ -1316,14 +1344,33 @@ lightboxPrevious.addEventListener("click", () => moveBy(-1));
 lightboxNext.addEventListener("click", () => moveBy(1));
 
 // Capture touch wake taps anywhere in the dialog (including over hidden arrows,
-// top bar, or rail) so waking hidden controls never dismisses the viewer.
+// top bar, or rail) so waking hidden controls never dismisses or fires buttons.
 lightbox.addEventListener(
   "pointerdown",
   (event) => {
     if (!lightbox.open || closingLightbox) return;
     if (chromeHidden && event.pointerType !== "mouse") {
-      suppressClick = true;
+      wakePointerId = event.pointerId;
+      suppressClickUntil = performance.now() + 500;
       noteActivity(true);
+    } else {
+      wakePointerId = null;
+      suppressClickUntil = 0;
+    }
+  },
+  { capture: true },
+);
+
+// Suppress post-drag, post-pinch, and wake clicks in capture phase so hidden
+// controls on hybrid touch+fine-pointer devices never fire on a wake tap.
+lightbox.addEventListener(
+  "click",
+  (event) => {
+    if (!lightbox.open || closingLightbox) return;
+    if (performance.now() < suppressClickUntil) {
+      suppressClickUntil = 0;
+      event.preventDefault();
+      event.stopPropagation();
     }
   },
   { capture: true },
@@ -1331,10 +1378,6 @@ lightbox.addEventListener(
 
 lightbox.addEventListener("click", (event) => {
   if (!lightbox.open || closingLightbox) return;
-  if (suppressClick) {
-    suppressClick = false;
-    return;
-  }
   const target = event.target;
   if (!(target instanceof Element)) return;
   if (
@@ -1402,6 +1445,8 @@ lightboxStage.addEventListener("dblclick", (event) => {
   if (!lightbox.open || closingLightbox) return;
   // Touch double-tap is handled directly in pointerup to avoid double-firing.
   if (performance.now() - lastTouchEndTime < 450) return;
+  // Settle any interrupted slide transition so the zoom anchor matches the centred image.
+  setTrackTransform(-activeIndex * slideWidth, 0, false);
   const x = event.clientX - (viewportRect.left + viewportRect.width / 2);
   const y = event.clientY - (viewportRect.top + viewportRect.height / 2);
   if (zoomLevel === 1) zoomTo(Math.min(2.4, maxZoomForActive()), x, y, true);
@@ -1529,8 +1574,7 @@ lightbox.addEventListener(
 
 lightboxStage.addEventListener("pointerdown", (event) => {
   if (!lightbox.open || closingLightbox || event.button !== 0) return;
-  const wokeFromCapture = suppressClick && event.pointerType !== "mouse";
-  if (!wokeFromCapture) suppressClick = false;
+  const wokeFromCapture = wakePointerId === event.pointerId;
   noteActivity(true);
   activePointers.set(event.pointerId, {
     x: event.clientX,
@@ -1605,7 +1649,7 @@ lightbox.addEventListener("pointermove", (event) => {
 
   if (!gesture.moved && Math.hypot(dx, dy) > 8) {
     gesture.moved = true;
-    suppressClick = true;
+    suppressClickUntil = performance.now() + 450;
     window.clearTimeout(tapToggleTimer);
     tapToggleTimer = undefined;
     try {
@@ -1647,6 +1691,7 @@ lightbox.addEventListener("pointermove", (event) => {
 // On the dialog, so a release over the arrows or rail still ends the gesture.
 lightbox.addEventListener("pointerup", (event) => {
   activePointers.delete(event.pointerId);
+  if (wakePointerId === event.pointerId) wakePointerId = null;
   const now = performance.now();
   if (event.pointerType !== "mouse") lastTouchEndTime = now;
 
@@ -1713,7 +1758,9 @@ lightbox.addEventListener("pointerup", (event) => {
       window.clearTimeout(tapToggleTimer);
       tapToggleTimer = undefined;
       lastTouchTap = null;
-      suppressClick = true;
+      suppressClickUntil = now + 450;
+      // Settle any interrupted slide transition before zooming so the image stays centred.
+      setTrackTransform(-activeIndex * slideWidth, 0, false);
       const x = event.clientX - (viewportRect.left + viewportRect.width / 2);
       const y = event.clientY - (viewportRect.top + viewportRect.height / 2);
       if (zoomLevel === 1) zoomTo(Math.min(2.4, maxZoomForActive()), x, y, true);
@@ -1736,7 +1783,7 @@ lightbox.addEventListener("pointerup", (event) => {
       }
     } else {
       lastTouchTap = null;
-      if (active.wokeChrome) suppressClick = true;
+      if (active.wokeChrome) suppressClickUntil = now + 450;
     }
   }
 
@@ -1780,6 +1827,7 @@ function clearActivePointers() {
   const interrupted = Boolean(gesture) && zoomLevel === 1;
   cancelScheduledFrame();
   activePointers.clear();
+  wakePointerId = null;
   pinch = null;
   gesture = null;
   setDraggingFlag(false);
@@ -1789,7 +1837,13 @@ function clearActivePointers() {
 
 lightbox.addEventListener("pointercancel", (event) => {
   activePointers.delete(event.pointerId);
-  if (pinch && activePointers.size < 2) pinch = null;
+  if (wakePointerId === event.pointerId) wakePointerId = null;
+  if (pinch && activePointers.size < 2) {
+    cancelScheduledFrame();
+    pinch = null;
+    setDraggingFlag(false);
+    if (zoomLevel > 1 && zoomLevel < 1.1) resetZoom(true);
+  }
   if (gesture && event.pointerId === gesture.id) {
     clearActivePointers();
   }
@@ -1812,7 +1866,16 @@ lightbox.addEventListener("pointerdown", () => noteActivity(true), {
   passive: true,
 });
 lightbox.addEventListener("keydown", () => noteActivity(true));
-lightbox.addEventListener("focusin", () => noteActivity(true));
+lightbox.addEventListener("focusin", (event) => {
+  lastFocusInRail =
+    event.target instanceof Node && lightboxRail.contains(event.target);
+  noteActivity(true);
+});
+lightbox.addEventListener("focusout", (event) => {
+  if (event.relatedTarget instanceof Node && lightbox.contains(event.relatedTarget)) {
+    lastFocusInRail = lightboxRail.contains(event.relatedTarget);
+  }
+});
 
 window.addEventListener("hashchange", () => syncFromHash());
 window.addEventListener("popstate", () => syncFromHash());
@@ -1824,16 +1887,20 @@ skipLink.addEventListener("click", (event) => {
   gallery.focus();
 });
 
-// Coalesced ResizeObserver tracks text-only zoom, font loading, and wrapping.
-const filterResize = new ResizeObserver(() => {
+function scheduleFilterMeasure() {
   if (filterResizeFrame) return;
   filterResizeFrame = window.requestAnimationFrame(() => {
     filterResizeFrame = 0;
     measureFilterBarAndIndicator(false);
   });
-});
+}
+
+// Coalesced observers track text-only zoom, font loading, wrapping, and height-only resizes.
+const filterResize = new ResizeObserver(scheduleFilterMeasure);
 filterResize.observe(filterControls);
 for (const label of filterLabels.values()) filterResize.observe(label);
+window.addEventListener("resize", scheduleFilterMeasure, { passive: true });
+shortViewport.addEventListener("change", scheduleFilterMeasure);
 
 // Coalesced ResizeObserver on the actual lightbox viewport catches window resize,
 // mobile browser chrome shifts, orientation changes, and text-only zoom.
@@ -1846,15 +1913,15 @@ const lightboxResize = new ResizeObserver(() => {
     const prevWidth = slideWidth;
     const prevHeight = viewportRect.height;
     refreshLightboxMetrics();
-    // If responsive CSS hid the rail while a thumbnail had focus, the browser
-    // drops focus to document.body before ResizeObserver runs; pull it back in.
+    // If responsive CSS hid the rail while a thumbnail had focus, pull focus back
+    // into the dialog without stealing focus from non-keyboard users.
+    const railHidden = getComputedStyle(lightboxRail).display === "none";
     const focused = document.activeElement;
     if (
-      !focused ||
-      !lightbox.contains(focused) ||
-      (lightboxRail.contains(focused) &&
-        getComputedStyle(lightboxRail).display === "none")
+      railHidden &&
+      (lastFocusInRail || (focused && lightboxRail.contains(focused)))
     ) {
+      lastFocusInRail = false;
       lightboxClose.focus({ preventScroll: true });
     }
     if (prevWidth && Math.abs(slideWidth - prevWidth) > 1) {

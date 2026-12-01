@@ -189,6 +189,9 @@ button:focus-visible {
   }
 }
 
+#work {
+  scroll-margin-top: var(--safe-top);
+}
 .filter-controls {
   position: sticky;
   top: var(--safe-top);
@@ -200,6 +203,17 @@ button:focus-visible {
   padding: 0 max(var(--page-gutter), var(--safe-right)) 0
     max(var(--page-gutter), var(--safe-left));
   background: var(--paper);
+}
+/* Cover the top safe-area strip in standalone/in-app browsers so scrolling
+   artwork never bleeds above the sticky filter bar. */
+.filter-controls::before {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto;
+  height: var(--safe-top);
+  background: var(--paper);
+  z-index: 4;
+  pointer-events: none;
 }
 /* Unstick the filter rail when it wraps to multiple rows or on short screens
    while keeping position: relative so .filter-indicator stays anchored. */
@@ -380,11 +394,13 @@ button:focus-visible {
    spacious so a 3+1 or 2+1+1 orphan split is structurally impossible. */
 .collection-content:has(input[value="selected"]:checked) .collection-grid {
   --fav-cap: min(640px, 64svh);
+  /* 1px slack absorbs Blink/Gecko/WebKit subpixel rounding so Row 2 (0.8 + 0.75 = 1.55)
+     never wraps into 2+1+1 before flex-grow fills the row flush. */
   --row-height: min(
-    calc((100cqi - var(--grid-gap-x)) / 1.55),
+    calc((100cqi - var(--grid-gap-x) - 1px) / 1.55),
     var(--fav-cap)
   );
-  max-width: calc(1.55 * var(--fav-cap) + var(--grid-gap-x));
+  max-width: calc(1.55 * var(--fav-cap) + var(--grid-gap-x) + 1px);
   margin-inline: auto;
   justify-content: center;
 }
@@ -649,9 +665,9 @@ button:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: max(10px, var(--safe-top))
+  padding: max(clamp(4px, 1.4dvh, 10px), var(--safe-top))
     max(14px, var(--safe-right))
-    4px
+    clamp(0px, 0.5dvh, 4px)
     max(20px, var(--safe-left));
   z-index: 4;
   pointer-events: none;
@@ -679,15 +695,24 @@ button:focus-visible {
 .lightbox-middle {
   position: relative;
   min-height: 0;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 12px;
-  padding-inline: max(12px, var(--safe-left)) max(12px, var(--safe-right));
+  /* Ramp side clearance continuously from 10px to 68px as width grows from 640px
+     to 930px so the artwork stage grows monotonically and never shrinks at a seam. */
+  --stage-inset: clamp(10px, calc(10px + (100vw - 640px) * 0.2), 68px);
+  padding-inline: max(var(--stage-inset), var(--safe-left))
+    max(var(--stage-inset), var(--safe-right));
 }
 .lightbox-arrow {
-  position: relative;
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
   z-index: 4;
+  background: transparent;
+}
+.lightbox-previous {
+  left: max(12px, var(--safe-left));
+}
+.lightbox-next {
+  right: max(12px, var(--safe-right));
 }
 .lightbox-arrow:disabled {
   opacity: 0.25;
@@ -886,17 +911,10 @@ button:focus-visible {
   }
 }
 
-/* Below 900px: let artwork span the full middle width and overlay arrows
-   instead of shrinking the stage suddenly at 640px. */
-@media (max-width: 899px) {
-  .lightbox-middle {
-    display: block;
-    padding-inline: max(10px, var(--safe-left)) max(10px, var(--safe-right));
-  }
+/* Below 930px, arrows partially overlap the stage margin, so give them a soft
+   paper pill and keep focus rings comfortably inside the screen edge. */
+@media (max-width: 929px) {
   .lightbox-arrow {
-    position: absolute;
-    top: 50%;
-    transform: translateY(-50%);
     background: rgba(232, 232, 229, 0.82);
   }
   .lightbox-arrow:focus-visible {
@@ -910,40 +928,40 @@ button:focus-visible {
   }
 }
 
-/* Hide the rail on phone/phablet widths so artwork keeps full height. */
-@media (max-width: 767px) {
-  .lightbox-top {
-    padding: max(8px, var(--safe-top))
-      max(10px, var(--safe-right))
-      2px
-      max(16px, var(--safe-left));
-  }
-  .lightbox figcaption {
-    padding: 8px max(16px, var(--safe-right)) max(16px, var(--safe-bottom))
-      max(16px, var(--safe-left));
-  }
+/* Hide the thumbnail rail unless both width and height leave ample room for
+   the artwork, keeping caption and chrome transitions smooth. */
+@media (max-width: 767px), (max-height: 679px) {
   .lightbox-rail {
     display: none;
   }
+  .lightbox figcaption {
+    padding-top: clamp(4px, 1.2dvh, 8px);
+    padding-bottom: max(clamp(8px, 2.2dvh, 16px), var(--safe-bottom));
+  }
 }
 
-/* Short viewports (phones held sideways): drop the rail and pack the caption
-   onto one wrapping line so the artwork gets the height. */
-@media (max-height: 500px) {
+@media (max-width: 767px) {
   .lightbox-top {
-    padding-top: max(4px, var(--safe-top));
-    padding-bottom: 0;
+    padding: max(clamp(4px, 1.4dvh, 8px), var(--safe-top))
+      max(10px, var(--safe-right))
+      clamp(0px, 0.4dvh, 2px)
+      max(16px, var(--safe-left));
   }
+  .lightbox figcaption {
+    padding: clamp(4px, 1.2dvh, 8px) max(16px, var(--safe-right))
+      max(clamp(8px, 2.2dvh, 16px), var(--safe-bottom))
+      max(16px, var(--safe-left));
+  }
+}
+
+/* Short viewports (phones held sideways): pack the caption onto one wrapping
+   line so the artwork gets maximal vertical space. */
+@media (max-height: 580px) {
   .lightbox figcaption {
     display: flex;
     flex-wrap: wrap;
     column-gap: 1em;
     row-gap: 2px;
-    padding: 4px max(20px, var(--safe-right)) max(8px, var(--safe-bottom))
-      max(20px, var(--safe-left));
-  }
-  .lightbox-rail {
-    display: none;
   }
 }
 

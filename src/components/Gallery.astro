@@ -63,19 +63,25 @@ function lightboxWidthsFor(naturalWidth: number) {
   return Array.from(new Set(widths));
 }
 
+function categorySizesFor(ratio: number, includeAuto: boolean) {
+  const prefix = includeAuto ? "auto, " : "";
+  const cappedPx = Math.round(ratio * 560);
+  const desktopVw = Math.min(72, Math.round(ratio * 38));
+  const shortVh = Math.min(92, Math.round(ratio * 42));
+  if (ratio > 1.1) {
+    return `${prefix}(max-height: 500px) ${shortVh}vh, (max-width: 520px) 92vw, (min-width: 1800px) ${cappedPx}px, ${desktopVw}vw`;
+  }
+  return `${prefix}(max-height: 500px) ${shortVh}vh, (max-width: 479px) 46vw, (max-width: 767px) 32vw, (min-width: 1800px) ${cappedPx}px, ${desktopVw}vw`;
+}
+
 function gridSizesFor(ratio: number, selected: boolean) {
   if (selected) {
     const cappedPx = Math.round(ratio * 640);
     const landscapeVw = Math.min(48, Math.round((ratio / 2.9122) * 91));
     const portraitVw = Math.min(92, Math.round((ratio / 1.45) * 92));
-    return `auto, (min-width: 2120px) ${cappedPx}px, (min-aspect-ratio: 2/1) and (min-width: 704px) ${landscapeVw}vw, (min-width: 1200px) ${cappedPx}px, ${portraitVw}vw`;
+    return `(max-width: 19.99em) 90vw, (min-width: 132.5em) ${cappedPx}px, (min-aspect-ratio: 2/1) and (min-width: 44em) ${landscapeVw}vw, (min-width: 1200px) ${cappedPx}px, ${portraitVw}vw`;
   }
-  const cappedPx = Math.round(ratio * 560);
-  const desktopVw = Math.min(72, Math.round(ratio * 38));
-  if (ratio > 1.1) {
-    return `auto, (max-width: 520px) 92vw, (min-width: 1800px) ${cappedPx}px, ${desktopVw}vw`;
-  }
-  return `auto, (max-width: 479px) 46vw, (max-width: 767px) 32vw, (min-width: 1800px) ${cappedPx}px, ${desktopVw}vw`;
+  return categorySizesFor(ratio, true);
 }
 
 const items = await Promise.all(
@@ -129,6 +135,10 @@ const items = await Promise.all(
       ratio,
       gridWidths: gridWidthsFor(item.image.width),
       gridSizes: gridSizesFor(ratio, Boolean(item.selected)),
+      categorySizes:
+        item.selected && item.category !== "studio"
+          ? categorySizesFor(ratio, false)
+          : undefined,
       railThumbSrc: railThumb.src,
       lightboxWidth,
       lightboxHeight: Math.round(
@@ -211,7 +221,7 @@ const filters = [
     </div>
     <div id="artwork-grid" class="collection-grid">
       {
-        items.map((item) => {
+        items.map((item, index) => {
           // Paintings show their medium and year; everything else keeps its caption.
           const meta = item.medium
             ? [item.medium, item.year].filter(Boolean).join(", ")
@@ -244,8 +254,10 @@ const filters = [
                   alt={`${item.title}, ${item.caption.toLowerCase()}, by Ruby Smythe`}
                   widths={item.gridWidths}
                   sizes={item.gridSizes}
+                  data-category-sizes={item.categorySizes}
                   quality={80}
-                  loading="lazy"
+                  loading={item.selected ? "eager" : "lazy"}
+                  fetchpriority={index === 0 ? "high" : "auto"}
                 />
               </button>
               <figcaption>
@@ -262,30 +274,35 @@ const filters = [
   <script is:inline>
     (() => {
       const hash = window.location.hash.slice(1);
-      let active = "selected";
-      if (hash && hash !== "selected") {
-        const target = document.querySelector(
-          `input[name="artwork-filter"][value="${CSS.escape(hash)}"]`,
-        );
-        if (target instanceof HTMLInputElement) {
-          target.checked = true;
-          active = hash;
-        }
-      }
+      if (!hash || hash === "selected") return;
+      const target = document.querySelector(
+        `input[name="artwork-filter"][value="${CSS.escape(hash)}"]`,
+      );
+      if (!(target instanceof HTMLInputElement)) return;
+      target.checked = true;
       const grid = document.getElementById("artwork-grid");
       if (!grid) return;
-      const selector =
-        active === "selected"
-          ? 'figure[data-selected="true"] img'
-          : `figure[data-category="${CSS.escape(active)}"] img`;
-      const visible = grid.querySelectorAll(selector);
+      for (const img of grid.querySelectorAll(
+        'figure[data-selected="true"] img',
+      )) {
+        if (img.closest("figure")?.getAttribute("data-category") !== hash) {
+          img.setAttribute("loading", "lazy");
+          img.setAttribute("fetchpriority", "auto");
+        }
+      }
+      const visible = grid.querySelectorAll(
+        `figure[data-category="${CSS.escape(hash)}"] img`,
+      );
       for (let i = 0; i < Math.min(4, visible.length); i += 1) {
         const img = visible[i];
-        // Strip leading "auto, " before switching to eager so browsers honor the
-        // explicit sizes fallback rather than falling back to 100vw.
-        const sizes = img.getAttribute("sizes");
-        if (sizes && /^auto,/i.test(sizes)) {
-          img.setAttribute("sizes", sizes.replace(/^auto,\s*/i, ""));
+        const catSizes = img.getAttribute("data-category-sizes");
+        if (catSizes) {
+          img.setAttribute("sizes", catSizes);
+        } else {
+          const sizes = img.getAttribute("sizes");
+          if (sizes && /^auto,/i.test(sizes)) {
+            img.setAttribute("sizes", sizes.replace(/^auto,\s*/i, ""));
+          }
         }
         img.setAttribute("loading", "eager");
         if (i === 0) img.setAttribute("fetchpriority", "high");
