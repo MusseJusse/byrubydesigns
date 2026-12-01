@@ -1,4 +1,6 @@
-import { lockDocumentScroll, requireElement } from "./dom";
+import { requireElement } from "./dom";
+import { buildGridSrcset } from "./image-tiers";
+import type { LightboxController } from "./lightbox";
 
 const filters = Array.from(
   document.querySelectorAll<HTMLInputElement>('[name="artwork-filter"]'),
@@ -7,131 +9,328 @@ const imageButtons = Array.from(
   document.querySelectorAll<HTMLButtonElement>("[data-lightbox-open]"),
 );
 const gallery = requireElement<HTMLElement>("#work");
+const collectionGrid = requireElement<HTMLElement>("#artwork-grid");
+const categoryIntros = requireElement<HTMLElement>(".category-intros");
 const filterControls = requireElement<HTMLElement>(".filter-controls");
 const filterIndicator = requireElement<HTMLElement>("[data-filter-indicator]");
-const lightbox = requireElement<HTMLDialogElement>("[data-lightbox]");
-const lightboxBackdrop = requireElement<HTMLElement>("[data-lightbox-backdrop]");
-const lightboxStage = requireElement<HTMLElement>("[data-lightbox-stage]");
-const lightboxViewport = requireElement<HTMLElement>(".lightbox-viewport");
-const lightboxTrack = requireElement<HTMLElement>("[data-lightbox-track]");
-const lightboxCaption = requireElement<HTMLElement>("[data-lightbox-caption]");
-const lightboxCount = requireElement<HTMLElement>("[data-lightbox-count]");
-const lightboxRail = requireElement<HTMLElement>("[data-lightbox-rail]");
-const lightboxClose = requireElement<HTMLButtonElement>("[data-lightbox-close]");
-const lightboxPrevious = requireElement<HTMLButtonElement>(
-  "[data-lightbox-previous]",
-);
-const lightboxNext = requireElement<HTMLButtonElement>("[data-lightbox-next]");
+const viewerError = requireElement<HTMLElement>("[data-viewer-error]");
+const skipLink = requireElement<HTMLAnchorElement>(".skip-link");
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
+const shortViewport = window.matchMedia("(max-height: 540px)");
 
-type LightboxGesture = {
-  id: number;
-  x: number;
-  y: number;
-  lastX: number;
-  lastY: number;
-  time: number;
-  axis: "x" | "y" | null;
-  moved: boolean;
-  touch: boolean;
-  trackStartX: number;
-};
+// Enable immediate :active feedback on iOS Safari.
+document.addEventListener("touchstart", () => {}, { passive: true });
 
-type LightboxPinch = {
-  startDistance: number;
-  startZoom: number;
-  startPanX: number;
-  startPanY: number;
-  startMidX: number;
-  startMidY: number;
-};
+// Cache static motion tokens once to avoid hot-path getComputedStyle reads.
+const rootStyle = getComputedStyle(document.documentElement);
+const DURATION_QUICK =
+  Number.parseFloat(rootStyle.getPropertyValue("--duration-quick")) || 150;
+const DURATION_FAST =
+  Number.parseFloat(rootStyle.getPropertyValue("--duration-fast")) || 250;
+const EASE_SMOOTH_OUT =
+  rootStyle.getPropertyValue("--ease-smooth-out").trim() ||
+  "cubic-bezier(.22, 1, .36, 1)";
+const SCALE_LARGE =
+  rootStyle.getPropertyValue("--scale-large").trim() || "0.96";
+
+const filterLabels = new Map<HTMLInputElement, HTMLLabelElement>();
+const orderedLabels: HTMLLabelElement[] = [];
+for (const filter of filters) {
+  const label = filterControls.querySelector<HTMLLabelElement>(
+    `label[for="${filter.id}"]`,
+  );
+  if (label) {
+    filterLabels.set(filter, label);
+    orderedLabels.push(label);
+  }
+}
+
+const buttonFigures = new Map<HTMLButtonElement, HTMLElement>();
+for (const button of imageButtons) {
+  const figure = button.closest("figure");
+  if (figure) buttonFigures.set(button, figure);
+}
+
+const sharedImages = Array.from(
+  collectionGrid.querySelectorAll<HTMLImageElement>(
+    "img[data-selected-sizes][data-category-sizes]",
+  ),
+);
 
 let renderedFilter = requireElement<HTMLInputElement>(
   '[name="artwork-filter"]:checked',
 );
-let requestedFilter = renderedFilter;
-let categoryTransition: ViewTransition | undefined;
-let lightboxAnimations: Animation[] = [];
-let closingLightbox = false;
-let activeIndex = 0;
-let activeButtons: HTMLButtonElement[] = [];
-let unlockScroll: (() => void) | undefined;
-let chromeTimer: number | undefined;
-let zoomTransitionTimer: number | undefined;
-let zoomLevel = 1;
-let panX = 0;
-let panY = 0;
-let flipToken = 0;
-const activePointers = new Map<number, { x: number; y: number }>();
-let gesture: LightboxGesture | null = null;
-let pinch: LightboxPinch | null = null;
-let suppressClick = false;
-let wheelAccumulator = 0;
-let wheelResetTimer: number | undefined;
-let lastWheelNavigation = 0;
-let slideEls: HTMLElement[] = [];
-let fitEls: HTMLElement[] = [];
-let zoomEls: HTMLElement[] = [];
-let imgEls: HTMLImageElement[] = [];
-let slideDesired: string[] = [];
-let slideWidth = 0;
+let filterKeyNavTime = 0;
+let categoryAnimations: Animation[] = [];
+let filterResizeFrame = 0;
+let lightboxPromise: Promise<LightboxController> | null = null;
+let lightboxController: LightboxController | null = null;
+let pendingOpenToken = 0;
+let cancelPendingOpen: (() => void) | undefined;
+let viewerErrorTimer: number | undefined;
 
-function positionFilterIndicator(animate: boolean) {
-  const label = filterControls.querySelector<HTMLElement>(
-    `label[for="${renderedFilter.id}"]`,
-  );
-  if (!label) return;
-  const transform = `translate(${label.offsetLeft}px, ${
-    label.offsetTop + label.offsetHeight - filterIndicator.offsetHeight
-  }px)`;
-  const width = `${label.offsetWidth}px`;
-  if (animate) {
-    filterIndicator.style.transform = transform;
-    filterIndicator.style.width = width;
-  } else {
-    filterIndicator.style.transition = "none";
-    filterIndicator.style.transform = transform;
-    filterIndicator.style.width = width;
-    void filterIndicator.offsetWidth;
-    filterIndicator.style.transition = "";
+const warmedCategories = new Set<string>();
+const hydratedCategories = new Set<string>(["selected"]);
+const hoverWarmTimers = new WeakMap<Element, number>();
+
+function hydrateImageSrcset(img: HTMLImageElement) {
+  if (img.dataset.srcsetHydrated === "1") return;
+  img.dataset.srcsetHydrated = "1";
+  const src = img.getAttribute("src") ?? "";
+  const naturalWidth = Number(img.getAttribute("width")) || 1440;
+  const fullSrcset = buildGridSrcset(src, naturalWidth);
+  if (fullSrcset) img.setAttribute("srcset", fullSrcset);
+}
+
+function hydrateCategorySrcsets(categoryId: string) {
+  if (hydratedCategories.has(categoryId)) return;
+  hydratedCategories.add(categoryId);
+  for (const button of imageButtons) {
+    const figure = buttonFigures.get(button);
+    if (
+      !figure ||
+      figure.dataset.selected === "true" ||
+      figure.dataset.category !== categoryId
+    ) {
+      continue;
+    }
+    const img = button.querySelector("img");
+    if (img) hydrateImageSrcset(img);
   }
+}
+
+function isSaveDataEnabled() {
+  const connection = (
+    navigator as Navigator & { connection?: { saveData?: boolean } }
+  ).connection;
+  return Boolean(connection?.saveData);
+}
+
+function stickyTopBound() {
+  // .filter-controls::before renders the fixed --safe-top cover in portfolio.css.
+  const safeTop =
+    Number.parseFloat(getComputedStyle(filterControls, "::before").height) || 0;
+  const stickyBottom =
+    getComputedStyle(filterControls).position === "sticky"
+      ? Math.max(0, filterControls.getBoundingClientRect().bottom)
+      : 0;
+  return Math.max(safeTop, stickyBottom);
+}
+
+function activeCategoryButtons() {
+  const category = renderedFilter.value;
+  return imageButtons.filter((button) => {
+    const figure = buttonFigures.get(button);
+    return category === "selected"
+      ? figure?.dataset.selected === "true"
+      : figure?.dataset.category === category;
+  });
+}
+
+function clearViewerError() {
+  window.clearTimeout(viewerErrorTimer);
+  viewerErrorTimer = undefined;
+  viewerError.textContent = "";
+}
+
+function showViewerError() {
+  clearViewerError();
+  viewerError.textContent = "Couldn’t open full image. Try again.";
+  viewerErrorTimer = window.setTimeout(clearViewerError, 4000);
+}
+
+function loadLightbox(): Promise<LightboxController> {
+  if (!lightboxPromise) {
+    lightboxPromise = import("./lightbox")
+      .then(({ createLightbox }) => {
+        lightboxController = createLightbox({
+          getActiveButtons: activeCategoryButtons,
+          stickyTopBound,
+          isSaveDataEnabled,
+          reducedMotion,
+          finePointer,
+          tokens: {
+            durationQuick: DURATION_QUICK,
+            durationFast: DURATION_FAST,
+            easeSmoothOut: EASE_SMOOTH_OUT,
+            scaleLarge: SCALE_LARGE,
+          },
+        });
+        return lightboxController;
+      })
+      .catch((error) => {
+        lightboxPromise = null;
+        throw error;
+      });
+  }
+  return lightboxPromise;
+}
+
+function warmLightboxFor(button: HTMLButtonElement) {
+  if (isSaveDataEnabled()) return;
+  if (lightboxController) {
+    lightboxController.warm(button);
+    return;
+  }
+  void loadLightbox()
+    .then((controller) => controller.warm(button))
+    .catch(() => {});
+}
+
+function openLightboxFor(button: HTMLButtonElement) {
+  clearViewerError();
+  cancelPendingOpen?.();
+  if (lightboxController) {
+    lightboxController.open(button);
+    return;
+  }
+  const token = ++pendingOpenToken;
+  button.setAttribute("aria-busy", "true");
+  const cleanup = () => {
+    if (cancelPendingOpen === cancel) cancelPendingOpen = undefined;
+    button.removeAttribute("aria-busy");
+    window.removeEventListener("keydown", cancelOnEscape);
+    window.removeEventListener("focusin", cancelOnFocusMove);
+  };
+  const cancel = () => {
+    if (token === pendingOpenToken) pendingOpenToken += 1;
+    cleanup();
+  };
+  const cancelOnEscape = (event: KeyboardEvent) => {
+    if (event.key === "Escape") cancel();
+  };
+  const cancelOnFocusMove = (event: FocusEvent) => {
+    if (event.target !== button) cancel();
+  };
+  cancelPendingOpen = cancel;
+  window.addEventListener("keydown", cancelOnEscape);
+  window.addEventListener("focusin", cancelOnFocusMove);
+  void loadLightbox()
+    .then((controller) => {
+      cleanup();
+      if (token !== pendingOpenToken || !button.isConnected) return;
+      controller.open(button);
+    })
+    .catch((error) => {
+      cleanup();
+      console.warn("Unable to load artwork viewer.", error);
+      if (token === pendingOpenToken) showViewerError();
+    });
+}
+
+function syncSharedSizes(categoryId: string) {
+  const attr =
+    categoryId === "selected" ? "data-selected-sizes" : "data-category-sizes";
+  for (const img of sharedImages) {
+    const next = img.getAttribute(attr);
+    if (next && img.getAttribute("sizes") !== next) {
+      img.setAttribute("sizes", next);
+    }
+  }
+}
+
+function promoteLazyImage(img: HTMLImageElement) {
+  if (img.loading !== "lazy") return;
+  // Strip leading "auto, " before switching to eager so browsers keep the
+  // explicit sizes fallback rather than defaulting to 100vw.
+  const sizes = img.getAttribute("sizes");
+  if (sizes && /^auto,/i.test(sizes)) {
+    img.setAttribute("sizes", sizes.replace(/^auto,\s*/i, ""));
+  }
+  img.loading = "eager";
+}
+
+function warmCategoryFirstRow(categoryId: string) {
+  hydrateCategorySrcsets(categoryId);
+  if (isSaveDataEnabled() || warmedCategories.has(categoryId)) return;
+  warmedCategories.add(categoryId);
+  let promoted = 0;
+  for (const button of imageButtons) {
+    const figure = buttonFigures.get(button);
+    const matches =
+      categoryId === "selected"
+        ? figure?.dataset.selected === "true"
+        : figure?.dataset.category === categoryId;
+    if (!matches) continue;
+    const img = button.querySelector("img");
+    if (img) promoteLazyImage(img);
+    promoted += 1;
+    if (promoted >= 4) break;
+  }
+}
+
+function measureFilterBarAndIndicator(animate: boolean) {
+  const label = filterLabels.get(renderedFilter);
+  if (!label) return;
+  // Batch all layout reads before writes. .filter-controls stays positioned
+  // (sticky or relative), so label offsets always stay in its local coordinates.
+  const barHeight = filterControls.offsetHeight;
+  const firstLabel = orderedLabels[0];
+  const lastLabel = orderedLabels[orderedLabels.length - 1];
+  const wrapped =
+    Boolean(firstLabel && lastLabel) &&
+    Math.abs(lastLabel.offsetTop - firstLabel.offsetTop) > 4;
+  const isTall = wrapped || barHeight > window.innerHeight * 0.22;
+  const isSticky = !isTall && !shortViewport.matches;
+  const x = label.offsetLeft;
+  const y = label.offsetTop + label.offsetHeight - 2;
+  const width = label.offsetWidth;
+
+  gallery.style.setProperty(
+    "--filter-bar-height",
+    isSticky ? `${barHeight}px` : "0px",
+  );
+  if (isTall) filterControls.dataset.tall = "";
+  else filterControls.removeAttribute("data-tall");
+
+  if (animate && !reducedMotion.matches) {
+    filterIndicator.dataset.animate = "";
+  } else {
+    filterIndicator.removeAttribute("data-animate");
+  }
+  filterIndicator.style.transform = `translate3d(${x}px, ${y}px, 0) scaleX(${width})`;
   filterControls.dataset.indicatorReady = "";
+}
+
+function stopCategoryMotion() {
+  for (const animation of categoryAnimations) animation.cancel();
+  categoryAnimations = [];
 }
 
 function selectFilter(
   filter: HTMLInputElement,
   { animate = true, resetScroll = false } = {},
 ) {
-  if (filter === requestedFilter) return;
-  requestedFilter = filter;
-  categoryTransition?.skipTransition();
-  const scrollToGallery = resetScroll && gallery.getBoundingClientRect().top < 0;
-  const update = (animateIndicator = animate) => {
-    // A skipped transition can still run its callback. Always use the latest choice.
-    requestedFilter.checked = true;
-    renderedFilter = requestedFilter;
-    // Reset beneath the snapshot, so the outgoing artwork never jumps to its top.
-    if (scrollToGallery) gallery.scrollIntoView({ behavior: "instant" });
-    positionFilterIndicator(animateIndicator);
+  if (filter === renderedFilter) return;
+  cancelPendingOpen?.();
+  clearViewerError();
+  lightboxController?.close(true);
+  stopCategoryMotion();
+  const stickyTop = Number.parseFloat(getComputedStyle(filterControls).top) || 0;
+  const scrollToGallery =
+    resetScroll && gallery.getBoundingClientRect().top < stickyTop;
+  hydrateCategorySrcsets(filter.value);
+  filter.checked = true;
+  renderedFilter = filter;
+  syncSharedSizes(filter.value);
+  warmCategoryFirstRow(filter.value);
+  if (scrollToGallery) gallery.scrollIntoView({ behavior: "instant" });
+  measureFilterBarAndIndicator(animate);
+
+  if (!animate || reducedMotion.matches) return;
+  const liftKeyframes: Keyframe[] = [
+    { opacity: 0, transform: "translate3d(0, 6px, 0)" },
+    { opacity: 1, transform: "translate3d(0, 0, 0)" },
+  ];
+  const timing: KeyframeAnimationOptions = {
+    duration: 180,
+    easing: EASE_SMOOTH_OUT,
   };
-  if (!animate || reducedMotion.matches || !document.startViewTransition) {
-    update();
-    return;
-  }
-  const root = document.documentElement;
-  if (scrollToGallery) root.setAttribute("data-gallery-scroll", "");
-  const transition = document.startViewTransition(() => update(false));
-  categoryTransition = transition;
-  void transition.ready.catch(() => {
-    // Skipped or unavailable snapshots still apply the category update.
-  });
-  void transition.finished
-    .finally(() => {
-      if (categoryTransition !== transition) return;
-      root.removeAttribute("data-gallery-scroll");
-      categoryTransition = undefined;
-    })
-    .catch(() => {});
+  categoryAnimations = [
+    collectionGrid.animate(liftKeyframes, timing),
+    categoryIntros.animate(liftKeyframes, timing),
+  ];
 }
 
 function syncFromHash(animate = true) {
@@ -141,835 +340,156 @@ function syncFromHash(animate = true) {
   if (filter) selectFilter(filter, { animate });
 }
 
+filterControls.addEventListener("keydown", (event) => {
+  if (
+    event.key === "ArrowLeft" ||
+    event.key === "ArrowRight" ||
+    event.key === "ArrowUp" ||
+    event.key === "ArrowDown"
+  ) {
+    filterKeyNavTime = performance.now();
+  }
+});
+
 for (const filter of filters) {
   filter.addEventListener("change", () => {
-    // Radios update before change fires; restore the old view for its snapshot.
-    renderedFilter.checked = true;
-    closeLightbox(true);
-    window.history.pushState(null, "", "#" + filter.value);
+    const nextHash = "#" + filter.value;
+    if (window.location.hash !== nextHash) {
+      // Arrow-key stepping across radios updates the URL without flooding Back history.
+      if (performance.now() - filterKeyNavTime < 150) {
+        window.history.replaceState(null, "", nextHash);
+      } else {
+        window.history.pushState(null, "", nextHash);
+      }
+    }
     selectFilter(filter, { resetScroll: true });
   });
-}
-
-// Timing comes from the motion tokens in global.css, mirrored from transitions.dev.
-function motionDuration(token: string, fallback: number) {
-  const value = getComputedStyle(document.documentElement).getPropertyValue(
-    token,
-  );
-  return Number.parseFloat(value) || fallback;
-}
-
-function motionEasing() {
-  return (
-    getComputedStyle(document.documentElement)
-      .getPropertyValue("--ease-smooth-out")
-      .trim() || "cubic-bezier(.22, 1, .36, 1)"
-  );
-}
-
-function motionScale() {
-  return (
-    getComputedStyle(document.documentElement)
-      .getPropertyValue("--scale-large")
-      .trim() || "0.96"
-  );
-}
-
-function stopLightboxMotion() {
-  for (const animation of lightboxAnimations) animation.cancel();
-  lightboxAnimations = [];
-}
-
-function currentFit() {
-  return fitEls[activeIndex] ?? null;
-}
-
-function currentZoom() {
-  return zoomEls[activeIndex] ?? null;
-}
-
-function thumbImage(index: number) {
-  return activeButtons[index]?.querySelector<HTMLImageElement>("img") ?? null;
-}
-
-// Where the slide sits so it looks like the thumbnail it grows from.
-function thumbnailTransform(index: number) {
-  const thumb = thumbImage(index);
-  const fit = currentFit();
-  if (!thumb || !fit) return null;
-  const from = thumb.getBoundingClientRect();
-  const to = fit.getBoundingClientRect();
-  if (!from.width || !to.width) return null;
-  const x = from.left + from.width / 2 - (to.left + to.width / 2);
-  const y = from.top + from.height / 2 - (to.top + to.height / 2);
-  return `translate(${x}px, ${y}px) scale(${from.width / to.width})`;
-}
-
-// A slight tilt toward the viewer, the way iPadOS lifts a photo off the grid.
-function openingTransform(index: number) {
-  const target = thumbnailTransform(index);
-  const thumb = thumbImage(index);
-  if (!target || !thumb) return target ?? `scale(${motionScale()})`;
-  const rect = thumb.getBoundingClientRect();
-  const offset =
-    (rect.top + rect.height / 2 - window.innerHeight / 2) / window.innerHeight;
-  const tilt = Math.max(-5, Math.min(5, -offset * 8));
-  return `perspective(1200px) ${target} rotateX(${tilt.toFixed(2)}deg)`;
-}
-
-const chromeElements = [
-  lightboxClose,
-  lightboxPrevious,
-  lightboxNext,
-  lightboxCount,
-  lightboxCaption,
-  lightboxRail,
-];
-
-// Read the current frame so closing during the entrance does not jump.
-function animateLightbox(opening: boolean) {
-  const interrupted = lightboxAnimations.some(
-    (animation) => animation.playState === "running",
-  );
-  const fit = currentFit();
-  const transform = fit ? getComputedStyle(fit).transform : "none";
-  const backdrop = getComputedStyle(lightboxBackdrop).opacity;
-  const chrome = chromeElements.map((element) => ({
-    element,
-    opacity: Number.parseFloat(getComputedStyle(element).opacity) || 0,
-    hidden: getComputedStyle(element).display === "none",
-    resting: element instanceof HTMLButtonElement && element.disabled ? 0.25 : 1,
-  }));
-  stopLightboxMotion();
-  const duration = opening
-    ? motionDuration("--duration-fast", 250)
-    : motionDuration("--duration-quick", 150);
-  const easing = motionEasing();
-  const animations: Animation[] = [
-    lightboxBackdrop.animate(
-      [
-        { opacity: interrupted ? backdrop : opening ? 0 : 1 },
-        { opacity: opening ? 1 : 0 },
-      ],
-      { duration, easing },
-    ),
-  ];
-  if (fit) {
-    const target = thumbnailTransform(activeIndex);
-    const scale = fit.animate(
-      [
-        {
-          transform: opening
-            ? interrupted
-              ? transform
-              : openingTransform(activeIndex)
-            : transform,
-        },
-        { transform: opening ? "none" : target ?? `scale(${motionScale()})` },
-      ],
-      { duration, easing },
+  filter.addEventListener("focus", () => warmCategoryFirstRow(filter.value));
+  const label = filterLabels.get(filter);
+  if (label) {
+    label.addEventListener(
+      "pointerdown",
+      () => warmCategoryFirstRow(filter.value),
+      { passive: true },
     );
-    animations.push(scale);
-    // The image travels outside the carousel clip, so hide its neighbours.
-    const token = ++flipToken;
-    lightbox.dataset.flipping = "";
-    const clear = () => {
-      if (token !== flipToken) return;
-      lightbox.removeAttribute("data-flipping");
-    };
-    scale.addEventListener("finish", clear, { once: true });
-    window.setTimeout(clear, duration + 80);
-  }
-  // Chrome waits for the image to leave, and gets out of the way first on close.
-  for (const entry of chrome) {
-    if (entry.hidden) continue;
-    animations.push(
-      entry.element.animate(
-        opening
-          ? [
-              { opacity: interrupted ? entry.opacity : 0 },
-              { opacity: entry.resting },
-            ]
-          : [{ opacity: entry.opacity }, { opacity: 0 }],
-        opening
-          ? {
-              duration: 150,
-              delay: interrupted ? 0 : 70,
-              easing,
-              fill: "backwards",
-            }
-          : { duration: 100, easing, fill: "forwards" },
-      ),
-    );
-  }
-  lightboxAnimations = animations;
-  return animations[0];
-}
-
-function cleanupLightbox() {
-  stopLightboxMotion();
-  closingLightbox = false;
-  window.clearTimeout(chromeTimer);
-  chromeTimer = undefined;
-  window.clearTimeout(zoomTransitionTimer);
-  zoomTransitionTimer = undefined;
-  window.clearTimeout(wheelResetTimer);
-  wheelResetTimer = undefined;
-  wheelAccumulator = 0;
-  activePointers.clear();
-  gesture = null;
-  pinch = null;
-  lightbox.removeAttribute("data-chrome-hidden");
-  lightbox.removeAttribute("data-dragging");
-  lightbox.removeAttribute("data-zoomed");
-  lightbox.removeAttribute("data-flipping");
-  lightbox.style.opacity = "";
-  resetZoom(false);
-  lightboxTrack.style.transition = "none";
-  lightboxTrack.style.transform = "";
-  lightboxTrack.replaceChildren();
-  slideEls = [];
-  fitEls = [];
-  zoomEls = [];
-  imgEls = [];
-  slideDesired = [];
-  slideWidth = 0;
-  unlockScroll?.();
-  unlockScroll = undefined;
-}
-
-function closeLightbox(immediate = false) {
-  if (!lightbox.open) return;
-  if (immediate || reducedMotion.matches) {
-    resetZoom(false);
-    lightbox.close();
-    cleanupLightbox();
-    return;
-  }
-  if (closingLightbox) return;
-  closingLightbox = true;
-  if (zoomLevel > 1) resetZoom(true);
-  const fade = animateLightbox(false);
-  const settle = () => {
-    if (!closingLightbox || !lightbox.open) return;
-    lightbox.close();
-    cleanupLightbox();
-  };
-  fade.addEventListener("finish", settle, { once: true });
-  // Fall back to a timer, the same way the transitions.dev modal recipe does.
-  window.setTimeout(settle, motionDuration("--duration-quick", 150) + 100);
-}
-
-// Slides hold a thumbnail at first, so a swipe never waits on the network.
-function prepareSlide(index: number) {
-  const img = imgEls[index];
-  const button = activeButtons[index];
-  if (!img || !button) return;
-  const width = button.dataset.fullWidth;
-  const height = button.dataset.fullHeight;
-  if (width) img.width = Number(width);
-  if (height) img.height = Number(height);
-  img.alt = button.querySelector("img")?.alt ?? "";
-}
-
-function assignSlideSource(index: number, full: boolean) {
-  const img = imgEls[index];
-  const button = activeButtons[index];
-  if (!img || !button) return;
-  const thumb = button.querySelector<HTMLImageElement>("img");
-  const src = full
-    ? button.dataset.fullSrc
-    : thumb?.currentSrc || thumb?.src;
-  if (!src) return;
-  slideDesired[index] = src;
-  if (img.getAttribute("src") === src) return;
-  // Swap to the full image only once it is decoded, so the thumbnail stays
-  // visible and the box keeps its size while the larger file loads.
-  if (!full || !img.getAttribute("src")) {
-    img.src = src;
-    return;
-  }
-  const preload = new Image();
-  preload.src = src;
-  void preload
-    .decode()
-    .catch(() => {})
-    .finally(() => {
-      if (!lightbox.open || slideDesired[index] !== src) return;
-      const current = imgEls[index];
-      if (!current || current.getAttribute("src") === src) return;
-      current.src = src;
-    });
-}
-
-function syncSlideSources(center: number) {
-  for (let index = 0; index < imgEls.length; index += 1) {
-    const img = imgEls[index];
-    if (!img) continue;
-    const distance = Math.abs(index - center);
-    if (distance <= 1) assignSlideSource(index, true);
-    else if (distance > 2 || !img.getAttribute("src"))
-      assignSlideSource(index, false);
-  }
-}
-
-function buildCarousel() {
-  lightboxTrack.replaceChildren();
-  slideEls = [];
-  fitEls = [];
-  zoomEls = [];
-  imgEls = [];
-  slideDesired = [];
-  activeButtons.forEach((_, index) => {
-    const slide = document.createElement("div");
-    slide.className = "lightbox-slide";
-    const fit = document.createElement("div");
-    fit.className = "lightbox-fit";
-    const zoom = document.createElement("div");
-    zoom.className = "lightbox-zoom";
-    const img = document.createElement("img");
-    img.alt = "";
-    img.decoding = "async";
-    img.draggable = false;
-    zoom.append(img);
-    fit.append(zoom);
-    slide.append(fit);
-    lightboxTrack.append(slide);
-    slideEls[index] = slide;
-    fitEls[index] = fit;
-    zoomEls[index] = zoom;
-    imgEls[index] = img;
-    prepareSlide(index);
-    assignSlideSource(index, false);
-  });
-}
-
-function setActiveSlide(index: number) {
-  slideEls.forEach((slide, position) => {
-    slide.classList.toggle("is-active", position === index);
-  });
-}
-
-function updateRail(index: number) {
-  const items = lightboxRail.children;
-  for (let position = 0; position < items.length; position += 1) {
-    const item = items[position] as HTMLElement | undefined;
-    if (!item) continue;
-    if (position === index) item.setAttribute("aria-current", "true");
-    else item.removeAttribute("aria-current");
-  }
-  const current = items[index] as HTMLElement | undefined;
-  if (!current || lightboxRail.hidden) return;
-  lightboxRail.scrollTo({
-    left:
-      current.offsetLeft -
-      lightboxRail.clientWidth / 2 +
-      current.offsetWidth / 2,
-    behavior: reducedMotion.matches ? "auto" : "smooth",
-  });
-}
-
-function setActiveState(index: number) {
-  activeIndex = index;
-  const button = activeButtons[index];
-  if (!button) return;
-  const title = button.dataset.title ?? "Artwork";
-  lightboxCaption.replaceChildren();
-  for (const text of [
-    title,
-    button.dataset.medium,
-    button.dataset.dimensions,
-  ]) {
-    if (!text) continue;
-    const line = document.createElement("span");
-    line.textContent = text;
-    lightboxCaption.append(line);
-  }
-  lightboxCount.textContent =
-    activeButtons.length > 1
-      ? `${index + 1} / ${activeButtons.length}`
-      : "";
-  lightbox.setAttribute("aria-label", "Full image of " + title);
-  updateRail(index);
-  syncSlideSources(index);
-  lightboxPrevious.disabled = index <= 0;
-  lightboxNext.disabled = index >= activeButtons.length - 1;
-  setActiveSlide(index);
-}
-
-function trackDuration(distance: number) {
-  return Math.min(520, Math.max(240, 240 + distance * 30));
-}
-
-function setTrackTransform(
-  x: number,
-  y: number,
-  animate: boolean,
-  duration = 0,
-) {
-  const translate = `translate3d(${x}px, ${y}px, 0)`;
-  if (!animate || reducedMotion.matches) {
-    lightboxTrack.style.transition = "none";
-    lightboxTrack.style.transform = translate;
-    return;
-  }
-  lightboxTrack.style.transition = `transform ${duration}ms ${motionEasing()}`;
-  lightboxTrack.style.transform = translate;
-}
-
-function liveTrackTransform() {
-  const computed = getComputedStyle(lightboxTrack).transform;
-  if (!computed || computed === "none") return { x: 0, y: 0 };
-  const matrix = new DOMMatrixReadOnly(computed);
-  return { x: matrix.m41, y: matrix.m42 };
-}
-
-function goToSlide(index: number, animate = true) {
-  const count = activeButtons.length;
-  if (!count || !slideWidth) return;
-  const target = Math.min(count - 1, Math.max(0, index));
-  const from = liveTrackTransform().x;
-  const distance = Math.abs(-target * slideWidth - from) / slideWidth;
-  resetZoom(false);
-  setActiveState(target);
-  setTrackTransform(-target * slideWidth, 0, animate, trackDuration(distance));
-  noteActivity();
-}
-
-function moveBy(direction: -1 | 1) {
-  if (!lightbox.open) return;
-  goToSlide(activeIndex + direction);
-}
-
-function buildRail() {
-  lightboxRail.replaceChildren();
-  lightboxRail.hidden = activeButtons.length < 2;
-  activeButtons.forEach((button, index) => {
-    const source = button.querySelector<HTMLImageElement>("img");
-    const item = document.createElement("button");
-    item.type = "button";
-    item.setAttribute(
-      "aria-label",
-      "Show " + (button.dataset.title ?? "artwork"),
-    );
-    const thumb = document.createElement("img");
-    thumb.alt = "";
-    thumb.decoding = "async";
-    if (source) thumb.src = source.currentSrc || source.src;
-    item.append(thumb);
-    item.addEventListener("click", () => {
-      if (index === activeIndex) return;
-      goToSlide(index);
-    });
-    lightboxRail.append(item);
-  });
-}
-
-function applyZoom(animate: boolean) {
-  const zoom = currentZoom();
-  if (!zoom) return;
-  const transform = `translate(${panX}px, ${panY}px) scale(${zoomLevel})`;
-  if (animate && !reducedMotion.matches) {
-    window.clearTimeout(zoomTransitionTimer);
-    zoom.style.transition = `transform ${motionDuration(
-      "--duration-quick",
-      150,
-    )}ms ${motionEasing()}`;
-    zoom.style.transform = transform;
-    zoomTransitionTimer = window.setTimeout(() => {
-      zoom.style.transition = "";
-    }, 200);
-  } else {
-    zoom.style.transition = "none";
-    zoom.style.transform = transform;
-    void zoom.offsetWidth;
-    zoom.style.transition = "";
-  }
-  if (zoomLevel > 1) lightbox.dataset.zoomed = "";
-  else lightbox.removeAttribute("data-zoomed");
-}
-
-function resetZoom(animate: boolean) {
-  const zoom = currentZoom();
-  if (zoomLevel === 1 && panX === 0 && panY === 0) {
-    if (zoom) {
-      zoom.style.transition = "";
-      zoom.style.transform = "";
-    }
-    lightbox.removeAttribute("data-zoomed");
-    return;
-  }
-  zoomLevel = 1;
-  panX = 0;
-  panY = 0;
-  applyZoom(animate);
-}
-
-function clampPan() {
-  const fit = currentFit();
-  if (!fit) return;
-  const maxX = (fit.clientWidth * (zoomLevel - 1)) / 2;
-  const maxY = (fit.clientHeight * (zoomLevel - 1)) / 2;
-  panX = Math.max(-maxX, Math.min(maxX, panX));
-  panY = Math.max(-maxY, Math.min(maxY, panY));
-}
-
-function zoomTo(level: number, x: number, y: number, animate: boolean) {
-  const next = Math.max(1, Math.min(4, level));
-  panX = x - (x - panX) * (next / zoomLevel);
-  panY = y - (y - panY) * (next / zoomLevel);
-  zoomLevel = next;
-  clampPan();
-  if (zoomLevel === 1) {
-    panX = 0;
-    panY = 0;
-  }
-  applyZoom(animate);
-  noteActivity();
-}
-
-function startPinch() {
-  const points = Array.from(activePointers.values());
-  if (points.length < 2) return;
-  const [first, second] = points;
-  const rect = lightboxViewport.getBoundingClientRect();
-  pinch = {
-    startDistance:
-      Math.hypot(first.x - second.x, first.y - second.y) || 1,
-    startZoom: zoomLevel,
-    startPanX: panX,
-    startPanY: panY,
-    startMidX: (first.x + second.x) / 2 - (rect.left + rect.width / 2),
-    startMidY: (first.y + second.y) / 2 - (rect.top + rect.height / 2),
-  };
-  suppressClick = true;
-}
-
-function updatePinch() {
-  if (!pinch) return;
-  const points = Array.from(activePointers.values());
-  if (points.length < 2) return;
-  const zoom = currentZoom();
-  if (!zoom) return;
-  const [first, second] = points;
-  const rect = lightboxViewport.getBoundingClientRect();
-  const distance = Math.hypot(first.x - second.x, first.y - second.y) || 1;
-  const midX = (first.x + second.x) / 2 - (rect.left + rect.width / 2);
-  const midY = (first.y + second.y) / 2 - (rect.top + rect.height / 2);
-  const level = Math.max(
-    1,
-    Math.min(4, pinch.startZoom * (distance / pinch.startDistance)),
-  );
-  // Keep the point between the fingers under the fingers as they move.
-  const contentX = (pinch.startMidX - pinch.startPanX) / pinch.startZoom;
-  const contentY = (pinch.startMidY - pinch.startPanY) / pinch.startZoom;
-  zoomLevel = level;
-  panX = midX - contentX * level;
-  panY = midY - contentY * level;
-  clampPan();
-  if (level === 1) {
-    panX = 0;
-    panY = 0;
-  }
-  if (zoomLevel > 1) lightbox.dataset.zoomed = "";
-  else lightbox.removeAttribute("data-zoomed");
-  zoom.style.transition = "none";
-  zoom.style.transform = `translate(${panX}px, ${panY}px) scale(${zoomLevel})`;
-}
-
-function chromeHasFocus() {
-  const active = document.activeElement;
-  if (!active || active === lightbox) return false;
-  return Boolean(
-    active instanceof Element &&
-      lightbox.contains(active) &&
-      active.closest(".lightbox-close, .lightbox-arrow, .lightbox-rail"),
-  );
-}
-
-function noteActivity() {
-  if (reducedMotion.matches || !lightbox.open) return;
-  window.clearTimeout(chromeTimer);
-  lightbox.removeAttribute("data-chrome-hidden");
-  chromeTimer = window.setTimeout(() => {
-    if (
-      !lightbox.open ||
-      zoomLevel > 1 ||
-      gesture ||
-      pinch ||
-      chromeHasFocus()
-    )
-      return;
-    lightbox.setAttribute("data-chrome-hidden", "");
-  }, 2500);
-}
-
-for (const button of imageButtons) {
-  button.addEventListener("click", () => {
-    activeButtons = imageButtons.filter(
-      (candidate) => candidate.getClientRects().length > 0,
-    );
-    const index = activeButtons.indexOf(button);
-    activeIndex = index < 0 ? 0 : index;
-    buildRail();
-    buildCarousel();
-    syncSlideSources(activeIndex);
-    setActiveState(activeIndex);
-    resetZoom(false);
-    closingLightbox = false;
-    unlockScroll = lockDocumentScroll();
-    lightbox.showModal();
-    lightbox.focus({ preventScroll: true });
-    slideWidth = lightboxTrack.clientWidth;
-    setTrackTransform(-activeIndex * slideWidth, 0, false);
-    if (!reducedMotion.matches) animateLightbox(true);
-    noteActivity();
-  });
-}
-
-lightboxClose.addEventListener("click", () => closeLightbox());
-lightboxPrevious.addEventListener("click", () => moveBy(-1));
-lightboxNext.addEventListener("click", () => moveBy(1));
-
-lightboxStage.addEventListener("click", (event) => {
-  if (!lightbox.open) return;
-  if (suppressClick) {
-    suppressClick = false;
-    return;
-  }
-  const target = event.target;
-  if (target instanceof Element && target.closest(".lightbox-fit")) return;
-  closeLightbox();
-});
-lightbox.addEventListener("cancel", (event) => {
-  event.preventDefault();
-  closeLightbox();
-});
-lightbox.addEventListener("close", () => {
-  // The native close event is queued and may arrive after another image opens.
-  if (!lightbox.open) cleanupLightbox();
-});
-lightbox.addEventListener("keydown", (event) => {
-  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-    event.preventDefault();
-    moveBy(event.key === "ArrowLeft" ? -1 : 1);
-  }
-});
-
-lightboxStage.addEventListener("dblclick", (event) => {
-  if (!lightbox.open) return;
-  const rect = lightboxViewport.getBoundingClientRect();
-  const x = event.clientX - (rect.left + rect.width / 2);
-  const y = event.clientY - (rect.top + rect.height / 2);
-  if (zoomLevel === 1) zoomTo(2.4, x, y, true);
-  else zoomTo(1, 0, 0, true);
-});
-
-lightbox.addEventListener(
-  "wheel",
-  (event) => {
-    if (!lightbox.open) return;
-    if (event.ctrlKey || event.metaKey) {
-      event.preventDefault();
-      const rect = lightboxViewport.getBoundingClientRect();
-      zoomTo(
-        zoomLevel * Math.exp(-event.deltaY * 0.012),
-        event.clientX - (rect.left + rect.width / 2),
-        event.clientY - (rect.top + rect.height / 2),
-        true,
+    label.addEventListener("pointerenter", (event) => {
+      if (!finePointer.matches || event.pointerType !== "mouse") return;
+      const existing = hoverWarmTimers.get(label);
+      if (existing !== undefined) window.clearTimeout(existing);
+      const timer = window.setTimeout(
+        () => warmCategoryFirstRow(filter.value),
+        80,
       );
-      return;
-    }
-    // A horizontal two-finger trackpad swipe moves through the set.
-    if (zoomLevel > 1) return;
-    const target = event.target;
-    if (target instanceof Element && target.closest(".lightbox-rail")) return;
-    if (Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return;
-    window.clearTimeout(wheelResetTimer);
-    wheelResetTimer = window.setTimeout(() => {
-      wheelAccumulator = 0;
-    }, 140);
-    wheelAccumulator += event.deltaX;
-    if (Math.abs(wheelAccumulator) < 70) return;
-    if (performance.now() - lastWheelNavigation < 260) return;
-    const direction = wheelAccumulator > 0 ? 1 : -1;
-    wheelAccumulator = 0;
-    lastWheelNavigation = performance.now();
-    moveBy(direction);
-  },
-  { passive: false },
-);
-
-lightboxStage.addEventListener("pointerdown", (event) => {
-  if (!lightbox.open || event.button !== 0) return;
-  suppressClick = false;
-  noteActivity();
-  activePointers.set(event.pointerId, {
-    x: event.clientX,
-    y: event.clientY,
-  });
-  if (activePointers.size === 2) {
-    gesture = null;
-    lightbox.removeAttribute("data-dragging");
-    lightbox.style.opacity = "";
-    startPinch();
-    return;
-  }
-  if (activePointers.size > 2 || gesture) return;
-  // Freeze the track where it is, even mid-transition, so the drag is 1:1.
-  const live = liveTrackTransform();
-  lightboxTrack.style.transition = "none";
-  lightboxTrack.style.transform = `translate3d(${live.x}px, ${live.y}px, 0)`;
-  gesture = {
-    id: event.pointerId,
-    x: event.clientX,
-    y: event.clientY,
-    lastX: event.clientX,
-    lastY: event.clientY,
-    time: performance.now(),
-    axis: null,
-    moved: false,
-    touch: event.pointerType !== "mouse",
-    trackStartX: live.x,
-  };
-});
-
-lightboxStage.addEventListener("pointermove", (event) => {
-  if (activePointers.has(event.pointerId)) {
-    activePointers.set(event.pointerId, {
-      x: event.clientX,
-      y: event.clientY,
+      hoverWarmTimers.set(label, timer);
+    });
+    label.addEventListener("pointerleave", () => {
+      const timer = hoverWarmTimers.get(label);
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        hoverWarmTimers.delete(label);
+      }
     });
   }
-  if (pinch) {
-    updatePinch();
-    event.preventDefault();
-    return;
-  }
-  if (!gesture || event.pointerId !== gesture.id) return;
-  const dx = event.clientX - gesture.x;
-  const dy = event.clientY - gesture.y;
-  const moveX = event.clientX - gesture.lastX;
-  const moveY = event.clientY - gesture.lastY;
-  gesture.lastX = event.clientX;
-  gesture.lastY = event.clientY;
-  if (!gesture.moved && Math.hypot(dx, dy) > 8) {
-    gesture.moved = true;
-    suppressClick = true;
-  }
-  if (!gesture.moved) return;
-  if (zoomLevel > 1) {
-    panX += moveX;
-    panY += moveY;
-    clampPan();
-    lightbox.dataset.dragging = "";
-    const zoom = currentZoom();
-    if (zoom) {
-      zoom.style.transition = "none";
-      zoom.style.transform = `translate(${panX}px, ${panY}px) scale(${zoomLevel})`;
+}
+
+function lightboxButtonFrom(target: EventTarget | null) {
+  return target instanceof Element
+    ? target.closest<HTMLButtonElement>("[data-lightbox-open]")
+    : null;
+}
+
+collectionGrid.addEventListener("click", (event) => {
+  const button = lightboxButtonFrom(event.target);
+  if (button) openLightboxFor(button);
+});
+collectionGrid.addEventListener(
+  "pointerdown",
+  (event) => {
+    const button = lightboxButtonFrom(event.target);
+    if (!button) return;
+    if (event.pointerType === "mouse") {
+      warmLightboxFor(button);
+    } else if (!isSaveDataEnabled() && !lightboxController) {
+      // Give touch taps a head start on the lightbox module without warming
+      // full-resolution artwork during vertical scrolling.
+      void loadLightbox().catch(() => {});
     }
-    return;
-  }
-  if (!gesture.axis) gesture.axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
-  if (gesture.axis === "x") {
-    if (!slideWidth) return;
-    const last = Math.max(0, activeButtons.length - 1) * slideWidth;
-    let x = gesture.trackStartX + dx;
-    if (x > 0) x *= 0.35;
-    else if (x < -last) x = -last + (x + last) * 0.35;
-    setTrackTransform(x, 0, false);
-  } else {
-    if (!gesture.touch) return;
-    const damped = dy > 0 ? dy : dy * 0.25;
-    setTrackTransform(gesture.trackStartX, damped, false);
-    lightbox.style.opacity = String(Math.max(0.3, 1 - Math.abs(dy) / 420));
-  }
-  event.preventDefault();
+  },
+  { passive: true },
+);
+collectionGrid.addEventListener("focusin", (event) => {
+  const button = lightboxButtonFrom(event.target);
+  if (button) warmLightboxFor(button);
 });
-
-lightboxStage.addEventListener("pointerup", (event) => {
-  activePointers.delete(event.pointerId);
-  if (pinch) {
-    if (activePointers.size < 2) {
-      pinch = null;
-      gesture = null;
-    }
+collectionGrid.addEventListener("pointerover", (event) => {
+  if (!finePointer.matches || event.pointerType !== "mouse") return;
+  const button = lightboxButtonFrom(event.target);
+  if (
+    !button ||
+    (event.relatedTarget instanceof Node &&
+      button.contains(event.relatedTarget))
+  ) {
     return;
   }
-  if (!gesture || event.pointerId !== gesture.id) return;
-  const active = gesture;
-  gesture = null;
-  lightbox.removeAttribute("data-dragging");
-  const dx = event.clientX - active.x;
-  const dy = event.clientY - active.y;
-  const elapsed = Math.max(1, performance.now() - active.time);
-  const velocityX = dx / elapsed;
-  const velocityY = dy / elapsed;
-  if (zoomLevel > 1) {
-    const before = `${panX},${panY}`;
-    clampPan();
-    if (before !== `${panX},${panY}`) applyZoom(true);
-    return;
-  }
-  const live = liveTrackTransform();
-  if (!active.moved || !active.axis) {
-    lightbox.style.opacity = "";
-    return;
-  }
-  if (active.axis === "x") {
-    // Project the flick forward so a fast swipe can land two slides away.
-    const projected = live.x + velocityX * 220;
-    const target = Math.round(-projected / Math.max(1, slideWidth));
-    lightbox.style.opacity = "";
-    goToSlide(target);
-    return;
-  }
-  if (!active.touch) return;
-  if (dy > 90 || (velocityY > 0.11 && dy > 20)) {
-    lightbox.style.opacity = "";
-    closeLightbox();
-    return;
-  }
-  lightbox.style.opacity = "";
-  setTrackTransform(live.x, 0, true, 240);
+  const existing = hoverWarmTimers.get(button);
+  if (existing !== undefined) window.clearTimeout(existing);
+  const timer = window.setTimeout(() => warmLightboxFor(button), 80);
+  hoverWarmTimers.set(button, timer);
 });
-
-lightboxStage.addEventListener("pointercancel", (event) => {
-  activePointers.delete(event.pointerId);
-  if (pinch && activePointers.size < 2) pinch = null;
-  gesture = null;
-  lightbox.removeAttribute("data-dragging");
-  lightbox.style.opacity = "";
+collectionGrid.addEventListener("pointerout", (event) => {
+  const button = lightboxButtonFrom(event.target);
+  if (
+    !button ||
+    (event.relatedTarget instanceof Node &&
+      button.contains(event.relatedTarget))
+  ) {
+    return;
+  }
+  const timer = hoverWarmTimers.get(button);
+  if (timer !== undefined) {
+    window.clearTimeout(timer);
+    hoverWarmTimers.delete(button);
+  }
 });
-
-lightbox.addEventListener("pointermove", noteActivity);
-lightbox.addEventListener("pointerdown", noteActivity);
-lightbox.addEventListener("keydown", noteActivity);
-lightbox.addEventListener("focusin", noteActivity);
 
 window.addEventListener("hashchange", () => syncFromHash());
 window.addEventListener("popstate", () => syncFromHash());
 window.addEventListener("pageshow", () => syncFromHash(false));
-window.addEventListener("resize", () => {
-  positionFilterIndicator(false);
-  if (!lightbox.open || !imgEls.length) return;
-  slideWidth = lightboxTrack.clientWidth;
-  setTrackTransform(-activeIndex * slideWidth, 0, false);
+// Jump to the artwork without writing #work into history, which the
+// category router would not understand on Back.
+skipLink.addEventListener("click", (event) => {
+  event.preventDefault();
+  gallery.focus();
 });
-void document.fonts.ready.then(() => positionFilterIndicator(false));
+
+function scheduleFilterMeasure() {
+  if (filterResizeFrame) return;
+  filterResizeFrame = window.requestAnimationFrame(() => {
+    filterResizeFrame = 0;
+    measureFilterBarAndIndicator(false);
+  });
+}
+
+// Coalesced observers track text-only zoom, font loading, wrapping, and height-only resizes.
+const filterResize = new ResizeObserver(scheduleFilterMeasure);
+filterResize.observe(filterControls);
+for (const label of filterLabels.values()) filterResize.observe(label);
+window.addEventListener("resize", scheduleFilterMeasure, { passive: true });
+shortViewport.addEventListener("change", scheduleFilterMeasure);
+
 window.addEventListener("pagehide", () => {
-  categoryTransition?.skipTransition();
-  closeLightbox(true);
-  unlockScroll?.();
-  unlockScroll = undefined;
+  cancelPendingOpen?.();
+  clearViewerError();
+  stopCategoryMotion();
+  lightboxController?.close(true);
 });
 reducedMotion.addEventListener("change", () => {
   if (!reducedMotion.matches) return;
-  categoryTransition?.skipTransition();
-  if (closingLightbox) closeLightbox(true);
-  else stopLightboxMotion();
-  lightbox.removeAttribute("data-chrome-hidden");
-  resetZoom(false);
+  stopCategoryMotion();
+  lightboxController?.onReducedMotion();
 });
+
 syncFromHash(false);
-positionFilterIndicator(false);
+hydrateCategorySrcsets(renderedFilter.value);
+syncSharedSizes(renderedFilter.value);
+measureFilterBarAndIndicator(false);

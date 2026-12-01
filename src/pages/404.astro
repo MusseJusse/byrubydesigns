@@ -4,7 +4,7 @@ import BaseLayout from "../layouts/BaseLayout.astro";
 
 <BaseLayout
   title="Page not found | Ruby Smythe"
-  description="The requested page could not be found."
+  description="This page does not exist."
 >
   <main class="not-found">
     <p>404</p>
@@ -16,11 +16,14 @@ import BaseLayout from "../layouts/BaseLayout.astro";
 <style>
   .not-found {
     display: grid;
-    min-height: 100vh;
+    min-height: 100svh;
     place-content: center;
     justify-items: center;
     gap: 16px;
-    padding: 24px;
+    padding: max(24px, env(safe-area-inset-top, 0px))
+      max(24px, env(safe-area-inset-right, 0px))
+      max(24px, env(safe-area-inset-bottom, 0px))
+      max(24px, env(safe-area-inset-left, 0px));
     text-align: center;
   }
 
@@ -31,15 +34,19 @@ import BaseLayout from "../layouts/BaseLayout.astro";
   }
 
   .not-found p {
-    color: #90344c;
-    font-size: 14px;
+    color: var(--ruby);
+    font-size: 0.875rem;
   }
 
   .not-found h1 {
-    font-size: clamp(2rem, 8vw, 4rem);
+    font-size: clamp(2rem, 1rem + 4.5vw, 4rem);
   }
 
   .not-found a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding-inline: 8px;
     color: inherit;
     text-underline-offset: 4px;
   }
