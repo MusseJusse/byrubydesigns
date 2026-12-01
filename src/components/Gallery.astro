@@ -3,6 +3,13 @@ import type { ImageMetadata } from "astro";
 import { getImage, Image } from "astro:assets";
 import { galleryCategories, type GalleryArtwork } from "../data/artwork";
 import paintingTable from "../assets/artwork/contact/painting-table.webp";
+import {
+  GRID_WIDTH_LADDER,
+  VERCEL_SIZES,
+  gridWidthsFor,
+  imageVariantUrl,
+  snapToConfiguredSize,
+} from "../scripts/image-tiers";
 
 const images = import.meta.glob<ImageMetadata>(
   "/src/assets/artwork/**/*.webp",
@@ -38,30 +45,6 @@ const selected = selectedPaths.map((path) => {
   if (!item) throw new Error("Selected artwork is missing: " + path);
   return item;
 });
-const GRID_WIDTH_LADDER = [360, 480, 640, 720, 1080, 1200, 1440] as const;
-const LIGHTBOX_WIDTH_LADDER = [720, 1080, 1440, 1800] as const;
-const VERCEL_SIZES = [
-  360, 480, 640, 720, 1080, 1200, 1440, 1600, 1800,
-] as const;
-
-function snapToConfiguredSize(width: number, maxCap: number) {
-  const target = Math.min(width, maxCap);
-  return VERCEL_SIZES.find((size) => size >= target) ?? maxCap;
-}
-
-function gridWidthsFor(naturalWidth: number) {
-  const cap = snapToConfiguredSize(naturalWidth, 1440);
-  const widths = GRID_WIDTH_LADDER.filter((w) => w < cap);
-  widths.push(cap as (typeof GRID_WIDTH_LADDER)[number]);
-  return Array.from(new Set(widths));
-}
-
-function lightboxWidthsFor(naturalWidth: number) {
-  const cap = snapToConfiguredSize(naturalWidth, 1800);
-  const widths = LIGHTBOX_WIDTH_LADDER.filter((w) => w < cap);
-  widths.push(cap as (typeof LIGHTBOX_WIDTH_LADDER)[number]);
-  return Array.from(new Set(widths));
-}
 
 function categorySizesFor(ratio: number, includeAuto: boolean) {
   const prefix = includeAuto ? "auto, " : "";
@@ -101,54 +84,43 @@ const items = await Promise.all(
     ...artwork.filter((item) => !item.selected),
   ].map(async (item) => {
     const ratio = item.image.width / item.image.height;
-    const lightboxWidth = Math.min(1800, item.image.width);
-    const lightboxWidths = lightboxWidthsFor(item.image.width);
-    const [railThumb, ...lightboxVariants] = await Promise.all([
-      getImage({
-        src: item.image,
-        width: 128,
-        format: "webp",
-        quality: 75,
-      }),
-      ...lightboxWidths.map((width) =>
-        getImage({
+    let fallbackSrc: string | undefined;
+    let fallbackSrcset: string | undefined;
+    if (!item.selected) {
+      const fallbackWidth = snapToConfiguredSize(item.image.width, 720);
+      const desktopWidth = snapToConfiguredSize(item.image.width, 1080);
+      fallbackSrc = (
+        await getImage({
           src: item.image,
-          width,
+          width: fallbackWidth,
           format: "webp",
-          quality: 82,
-        }),
-      ),
-    ]);
-    const seen = new Set<string>();
-    const lightboxSources = lightboxVariants
-      .map((variant, idx) => ({
-        width: lightboxWidths[idx],
-        src: variant.src,
-      }))
-      .filter((entry) => {
-        if (seen.has(entry.src)) return false;
-        seen.add(entry.src);
-        return true;
-      });
-    const full = lightboxSources[lightboxSources.length - 1];
+          quality: 80,
+        })
+      ).src;
+      const compactWidths = Array.from(
+        new Set(
+          [480, desktopWidth].map((w) =>
+            fallbackSrc!.startsWith("/_image?")
+              ? Math.min(w, item.image.width)
+              : w,
+          ),
+        ),
+      );
+      fallbackSrcset = compactWidths
+        .map((w) => `${imageVariantUrl(fallbackSrc!, w)} ${w}w`)
+        .join(", ");
+    }
     return {
       ...item,
       ratio,
       gridWidths: gridWidthsFor(item.image.width),
       gridSizes: gridSizesFor(ratio, Boolean(item.selected)),
+      fallbackSrc,
+      fallbackSrcset,
       categorySizes:
         item.selected && item.category !== "studio"
           ? categorySizesFor(ratio, false)
           : undefined,
-      railThumbSrc: railThumb.src,
-      lightboxWidth,
-      lightboxHeight: Math.round(
-        (lightboxWidth * item.image.height) / item.image.width,
-      ),
-      lightboxFullSrc: full.src,
-      lightboxSourcesAttr: JSON.stringify(
-        lightboxSources.map((entry) => [entry.width, entry.src]),
-      ),
     };
   }),
 );
@@ -231,36 +203,44 @@ const filters = [
             ? // Numbers stay together. At large text the unit can wrap on its own.
               `${item.dimensions.width}\u00a0×\u00a0${item.dimensions.height} ${item.dimensions.unit}`
             : undefined;
+          const alt = `${item.title}, ${item.caption.toLowerCase()}, by Ruby Smythe`;
           return (
             <figure
               data-category={item.category}
               data-selected={item.selected ? "true" : undefined}
-              style={`--ratio: ${(item.image.width / item.image.height).toFixed(4)}`}
+              style={`--ratio: ${item.ratio.toFixed(4)}`}
             >
               <button
                 type="button"
                 data-lightbox-open
-                data-full-src={item.lightboxFullSrc}
-                data-lightbox-sources={item.lightboxSourcesAttr}
-                data-thumb-src={item.railThumbSrc}
-                data-full-width={item.lightboxWidth}
-                data-full-height={item.lightboxHeight}
-                data-title={item.title}
-                data-medium={meta}
-                data-dimensions={dimensions}
                 aria-label={`View full image of ${item.title}`}
               >
-                <Image
-                  src={item.image}
-                  alt={`${item.title}, ${item.caption.toLowerCase()}, by Ruby Smythe`}
-                  widths={item.gridWidths}
-                  sizes={item.gridSizes}
-                  data-selected-sizes={item.categorySizes ? item.gridSizes : undefined}
-                  data-category-sizes={item.categorySizes}
-                  quality={80}
-                  loading={item.selected ? "eager" : "lazy"}
-                  fetchpriority={index === 0 ? "high" : "auto"}
-                />
+                {item.selected ? (
+                  <Image
+                    src={item.image}
+                    alt={alt}
+                    widths={item.gridWidths}
+                    sizes={item.gridSizes}
+                    data-selected-sizes={
+                      item.categorySizes ? item.gridSizes : undefined
+                    }
+                    data-category-sizes={item.categorySizes}
+                    quality={80}
+                    loading="eager"
+                    fetchpriority={index === 0 ? "high" : undefined}
+                  />
+                ) : (
+                  <img
+                    src={item.fallbackSrc}
+                    srcset={item.fallbackSrcset}
+                    alt={alt}
+                    sizes={item.gridSizes}
+                    width={item.image.width}
+                    height={item.image.height}
+                    loading="lazy"
+                    decoding="async"
+                  />
+                )}
               </button>
               <figcaption>
                 <span class="artwork-title">{item.title}</span>
@@ -273,42 +253,48 @@ const filters = [
       }
     </div>
   </div>
-  <script is:inline>
-    (() => {
-      const hash = window.location.hash.slice(1);
-      if (!hash || hash === "selected") return;
-      const target = document.querySelector(
-        `input[name="artwork-filter"][value="${CSS.escape(hash)}"]`,
-      );
-      if (!(target instanceof HTMLInputElement)) return;
-      target.checked = true;
-      const grid = document.getElementById("artwork-grid");
-      if (!grid) return;
-      for (const img of grid.querySelectorAll(
-        'figure[data-selected="true"] img',
-      )) {
+<script is:inline define:vars={{ GRID_WIDTH_LADDER, VERCEL_SIZES }}>
+const hash = location.hash.slice(1);
+if (hash && hash !== "selected") {
+  const esc = CSS.escape(hash);
+  const target = document.querySelector(`input[name="artwork-filter"][value="${esc}"]`);
+  if (target instanceof HTMLInputElement) {
+    const grid = document.getElementById("artwork-grid");
+    if (grid) {
+      for (const img of grid.querySelectorAll('figure[data-selected="true"] img')) {
         if (img.closest("figure")?.getAttribute("data-category") !== hash) {
           img.setAttribute("loading", "lazy");
-          img.setAttribute("fetchpriority", "auto");
+          img.removeAttribute("fetchpriority");
         }
       }
-      const visible = grid.querySelectorAll(
-        `figure[data-category="${CSS.escape(hash)}"] img`,
-      );
-      for (let i = 0; i < Math.min(4, visible.length); i += 1) {
+      const visible = grid.querySelectorAll(`figure[data-category="${esc}"] img`);
+      for (let i = 0; i < visible.length; i += 1) {
         const img = visible[i];
-        const catSizes = img.getAttribute("data-category-sizes");
-        if (catSizes) {
-          img.setAttribute("sizes", catSizes);
-        } else {
-          const sizes = img.getAttribute("sizes");
-          if (sizes && /^auto,/i.test(sizes)) {
-            img.setAttribute("sizes", sizes.replace(/^auto,\s*/i, ""));
-          }
+        const src = img.getAttribute("src") || "";
+        if (img.closest("figure")?.getAttribute("data-selected") !== "true" && /[?&]w=\d+/.test(src)) {
+          const natW = Number(img.getAttribute("width")) || 1440;
+          const cap = src.startsWith("/_image?")
+            ? Math.min(natW, 1440)
+            : (VERCEL_SIZES.find((s) => s >= Math.min(natW, 1440)) ?? 1440);
+          const widths = GRID_WIDTH_LADDER.filter((w) => w < cap);
+          widths.push(cap);
+          img.setAttribute("srcset", widths.map((w) => `${src.replace(/([?&]w=)\d+/, `$1${w}`)} ${w}w`).join(", "));
+          img.setAttribute("data-srcset-hydrated", "1");
         }
-        img.setAttribute("loading", "eager");
-        if (i === 0) img.setAttribute("fetchpriority", "high");
+        if (i < 4) {
+          const catSizes = img.getAttribute("data-category-sizes");
+          if (catSizes) img.setAttribute("sizes", catSizes);
+          else {
+            const sizes = img.getAttribute("sizes");
+            if (sizes && /^auto,/i.test(sizes)) img.setAttribute("sizes", sizes.replace(/^auto,\s*/i, ""));
+          }
+          img.setAttribute("loading", "eager");
+          if (i === 0) img.setAttribute("fetchpriority", "high");
+        }
       }
-    })();
-  </script>
+    }
+    target.checked = true;
+  }
+}
+</script>
 </section>

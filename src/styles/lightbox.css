@@ -1,0 +1,373 @@
+html:has(.lightbox[open]) {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+/* Lightbox: real grid tracks keep count, close, artwork, caption, and rail from
+   ever colliding across landscape phones, safe areas, or 200% text zoom. */
+.lightbox {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  --rail-thumb: 40px;
+  color: var(--ink);
+  background: transparent;
+  overscroll-behavior: contain;
+}
+.lightbox:focus {
+  outline: none;
+}
+.lightbox[open] {
+  display: block;
+}
+.lightbox::backdrop {
+  background: transparent;
+}
+/* Fades independently of the image, so the image stays solid as it flies. */
+.lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  background: var(--paper);
+  will-change: opacity;
+}
+.lightbox-shell {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto minmax(min(140px, 45dvh), 1fr) auto auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.lightbox-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: max(clamp(4px, 1.4dvh, 10px), var(--safe-top))
+    max(clamp(10px, 1.5vw, 14px), var(--safe-right))
+    clamp(0px, 0.5dvh, 4px)
+    max(clamp(16px, 2vw, 20px), var(--safe-left));
+  z-index: 4;
+  pointer-events: none;
+}
+.lightbox-count {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.lightbox-close,
+.lightbox-arrow {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.lightbox-middle {
+  position: relative;
+  min-height: 0;
+  /* Ramp side clearance (including safe-area arrow clearance) continuously from
+     640px to 930px so the artwork stage grows monotonically even with notch insets. */
+  --stage-inset: clamp(10px, calc(10px + (100vw - 640px) * 0.2), 68px);
+  --safe-arrow-pad: clamp(0px, calc((100vw - 640px) * 0.193), 56px);
+  --arrow-edge: clamp(6px, calc(6px + (100vw - 880px) * 0.12), 12px);
+  padding-inline: max(
+      var(--stage-inset),
+      calc(var(--safe-left) + var(--safe-arrow-pad))
+    )
+    max(var(--stage-inset), calc(var(--safe-right) + var(--safe-arrow-pad)));
+}
+.lightbox-arrow {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 4;
+  background: transparent;
+}
+.lightbox-previous {
+  left: max(var(--arrow-edge), var(--safe-left));
+}
+.lightbox-next {
+  right: max(var(--arrow-edge), var(--safe-right));
+}
+.lightbox-arrow:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+.lightbox button svg {
+  width: 25px;
+  height: 25px;
+}
+.lightbox-image-stage {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  cursor: zoom-out;
+  touch-action: none;
+  overflow: hidden;
+  user-select: none;
+}
+.lightbox-viewport {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  container-type: size;
+}
+/* Let the open and close transitions travel to and from the thumbnail. */
+.lightbox[data-flipping] .lightbox-shell,
+.lightbox[data-flipping] .lightbox-middle,
+.lightbox[data-flipping] .lightbox-image-stage,
+.lightbox[data-flipping] .lightbox-viewport {
+  overflow: visible;
+}
+.lightbox[data-flipping] .lightbox-slide:not(.is-active) {
+  visibility: hidden;
+}
+.lightbox-track {
+  display: flex;
+  width: 100%;
+  height: 100%;
+}
+.lightbox[data-dragging] .lightbox-track {
+  will-change: transform;
+}
+.lightbox-slide {
+  flex: 0 0 100%;
+  display: grid;
+  place-items: center;
+  height: 100%;
+  min-width: 0;
+  contain: layout style;
+}
+.lightbox-fit {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  cursor: default;
+}
+/* Let zoomed portrait artwork expand across the full viewport instead of
+   clipping to its unzoomed box. */
+.lightbox[data-zoomed] .lightbox-fit {
+  overflow: visible;
+  cursor: grab;
+}
+.lightbox[data-dragging] .lightbox-fit {
+  cursor: grabbing;
+}
+.lightbox-zoom {
+  display: grid;
+  place-items: center;
+  transform-origin: center;
+}
+.lightbox[data-zoomed] .lightbox-zoom,
+.lightbox[data-dragging] .lightbox-zoom {
+  will-change: transform;
+}
+.lightbox-slide img {
+  display: block;
+  /* Sized from the full image, so the box holds still when it replaces the
+     thumbnail. --full-width and --ratio come from lightbox.ts. */
+  width: min(var(--full-width, 1800px), 1800px, 100cqw, 100cqh * var(--ratio, 1));
+  height: auto;
+  aspect-ratio: var(--ratio, auto);
+  object-fit: contain;
+  opacity: 1;
+  transition: opacity 200ms var(--ease-smooth-out);
+}
+.lightbox-slide:not(.is-active) img {
+  opacity: 0.6;
+}
+.lightbox figcaption {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 1.25em;
+  row-gap: 2px;
+  padding: clamp(4px, 1.2dvh, 8px) max(clamp(16px, 2.2vw, 24px), var(--safe-right))
+    6px max(clamp(16px, 2.2vw, 24px), var(--safe-left));
+  font-size: 0.75rem;
+  line-height: 1.35;
+  text-align: left;
+  overflow-wrap: break-word;
+  pointer-events: none;
+}
+.lightbox figcaption > span {
+  min-width: 0;
+  max-width: 100%;
+  pointer-events: auto;
+  user-select: text;
+}
+.lightbox-rail {
+  position: relative;
+  z-index: 4;
+  justify-self: center;
+  display: flex;
+  gap: 6px;
+  max-width: calc(100% - max(24px, var(--safe-left)) - max(24px, var(--safe-right)));
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x;
+  padding: 3px 3px max(16px, var(--safe-bottom));
+  scrollbar-width: none;
+}
+.lightbox-shell:has(.lightbox-rail[hidden]) figcaption {
+  padding-bottom: max(16px, var(--safe-bottom));
+}
+.lightbox-rail::-webkit-scrollbar {
+  display: none;
+}
+.lightbox-rail button {
+  flex: none;
+  width: var(--rail-thumb);
+  height: var(--rail-thumb);
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+  opacity: 0.4;
+  transition: opacity var(--duration-quick) var(--ease-smooth-out);
+}
+.lightbox-rail button[aria-current="true"] {
+  opacity: 1;
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+}
+.lightbox-rail img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+.lightbox-close,
+.lightbox-arrow,
+.lightbox-count,
+.lightbox figcaption,
+.lightbox-rail {
+  transition: opacity var(--duration-fast) var(--ease-smooth-out);
+}
+.lightbox[data-chrome-hidden]
+  :is(.lightbox-close, .lightbox-arrow, .lightbox-count, figcaption, .lightbox-rail) {
+  opacity: 0;
+}
+/* On touch, disable hidden controls so taps wake chrome instead of misfiring;
+   on fine pointers keep hit targets alive so a click on an arrow is never lost. */
+@media (pointer: coarse) {
+  .lightbox {
+    --rail-thumb: 44px;
+  }
+  .lightbox[data-chrome-hidden]
+    :is(.lightbox-close, .lightbox-arrow, .lightbox-rail) {
+    pointer-events: none;
+  }
+}
+/* Keep keyboard focus visible even if the idle timer has hidden the chrome. */
+.lightbox[data-chrome-hidden] :is(.lightbox-close, .lightbox-arrow):focus-visible,
+.lightbox[data-chrome-hidden] .lightbox-rail:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+  transition: none;
+}
+.lightbox-rail button:focus-visible {
+  opacity: 1;
+  outline-offset: -2px;
+}
+@media (forced-colors: active) {
+  /* GrayText already marks a disabled arrow. */
+  .lightbox-arrow:disabled {
+    opacity: 1;
+  }
+  .lightbox-rail button[aria-current="true"] {
+    border: 2px solid Highlight;
+  }
+  /* Focus sits outside the thumbnail, so it reads apart from the current one. */
+  .lightbox-rail button:focus-visible {
+    outline-offset: 1px;
+  }
+}
+
+/* Below 930px, arrows partially overlap the stage margin, so give them a soft
+   paper pill and keep focus rings comfortably inside the screen edge. */
+@media (max-width: 929px) {
+  .lightbox-arrow {
+    background: rgba(232, 232, 229, 0.82);
+  }
+  .lightbox-arrow:focus-visible {
+    outline-offset: 2px;
+  }
+}
+
+/* Hide the thumbnail rail below 720px height. Between 560px and 719px,
+   figcaption's bottom padding ramps up to the exact rail reservation
+   (6px + 3px + --rail-thumb + max(16px, --safe-bottom)) so revealing the rail
+   at 720px never shrinks the artwork on fine or coarse pointers or notched screens. */
+@media (max-height: 719px) {
+  .lightbox-rail {
+    display: none;
+  }
+  .lightbox figcaption {
+    padding-bottom: max(
+      calc(
+        clamp(
+          8px,
+          calc(8px + (100dvh - 560px) * 0.42),
+          calc(25px + var(--rail-thumb))
+        ) + max(0px, var(--safe-bottom) - 16px)
+      ),
+      var(--safe-bottom)
+    );
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .lightbox-rail button:hover {
+    opacity: 1;
+  }
+}
+
+.lightbox :is(.lightbox-close, .lightbox-arrow):enabled:active {
+  background: #d9d9d5;
+  color: var(--ink);
+}
+.lightbox-rail button:active {
+  opacity: 1;
+  filter: brightness(0.85);
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lightbox-slide img,
+  .lightbox-track {
+    transition: none !important;
+  }
+  .lightbox-close,
+  .lightbox-arrow,
+  .lightbox-count,
+  .lightbox figcaption,
+  .lightbox-rail,
+  .lightbox-rail button {
+    transition: none !important;
+  }
+}

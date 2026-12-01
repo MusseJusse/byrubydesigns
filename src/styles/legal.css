@@ -1,0 +1,36 @@
+.legal {
+  box-sizing: content-box;
+  max-width: 68ch;
+  margin: 0 auto;
+  padding: max(clamp(24px, 5vw, 72px), var(--safe-top))
+    max(var(--page-gutter), var(--safe-right))
+    max(clamp(40px, 8vw, 112px), var(--safe-bottom))
+    max(var(--page-gutter), var(--safe-left));
+}
+.legal h1 {
+  font-size: clamp(1.75rem, 1rem + 1.95vw, 3rem);
+  font-weight: 450;
+  letter-spacing: -0.025em;
+  margin-bottom: 0.35em;
+}
+.legal h2 {
+  font-size: clamp(1.0625rem, 0.5rem + 0.875vw, 1.5rem);
+  font-weight: 500;
+  margin: 1.6em 0 0.35em;
+}
+.legal p {
+  margin-bottom: 1em;
+}
+.legal-updated {
+  color: var(--muted);
+  font-size: 0.85em;
+}
+.legal-back {
+  margin-top: 2.5em;
+}
+.legal-back a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--ruby);
+}
