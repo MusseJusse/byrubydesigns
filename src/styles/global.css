@@ -666,9 +666,9 @@ button:focus-visible {
   justify-content: space-between;
   gap: 12px;
   padding: max(clamp(4px, 1.4dvh, 10px), var(--safe-top))
-    max(14px, var(--safe-right))
+    max(clamp(10px, 1.5vw, 14px), var(--safe-right))
     clamp(0px, 0.5dvh, 4px)
-    max(20px, var(--safe-left));
+    max(clamp(16px, 2vw, 20px), var(--safe-left));
   z-index: 4;
   pointer-events: none;
 }
@@ -698,8 +698,15 @@ button:focus-visible {
   /* Ramp side clearance continuously from 10px to 68px as width grows from 640px
      to 930px so the artwork stage grows monotonically and never shrinks at a seam. */
   --stage-inset: clamp(10px, calc(10px + (100vw - 640px) * 0.2), 68px);
+  --arrow-edge: clamp(6px, calc(6px + (100vw - 880px) * 0.12), 12px);
   padding-inline: max(var(--stage-inset), var(--safe-left))
     max(var(--stage-inset), var(--safe-right));
+}
+@media (min-width: 930px) {
+  .lightbox-middle {
+    padding-inline: max(var(--stage-inset), calc(var(--safe-left) + 56px))
+      max(var(--stage-inset), calc(var(--safe-right) + 56px));
+  }
 }
 .lightbox-arrow {
   position: absolute;
@@ -709,10 +716,10 @@ button:focus-visible {
   background: transparent;
 }
 .lightbox-previous {
-  left: max(12px, var(--safe-left));
+  left: max(var(--arrow-edge), var(--safe-left));
 }
 .lightbox-next {
-  right: max(12px, var(--safe-right));
+  right: max(var(--arrow-edge), var(--safe-right));
 }
 .lightbox-arrow:disabled {
   opacity: 0.25;
@@ -807,10 +814,13 @@ button:focus-visible {
 .lightbox figcaption {
   position: relative;
   z-index: 4;
-  display: grid;
-  justify-items: start;
-  gap: 3px;
-  padding: 8px max(24px, var(--safe-right)) 6px max(24px, var(--safe-left));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 1.25em;
+  row-gap: 2px;
+  padding: clamp(4px, 1.2dvh, 8px) max(clamp(16px, 2.2vw, 24px), var(--safe-right))
+    6px max(clamp(16px, 2.2vw, 24px), var(--safe-left));
   font-size: 0.75rem;
   line-height: 1.35;
   text-align: left;
@@ -920,48 +930,20 @@ button:focus-visible {
   .lightbox-arrow:focus-visible {
     outline-offset: 2px;
   }
-  .lightbox-previous {
-    left: max(6px, var(--safe-left));
-  }
-  .lightbox-next {
-    right: max(6px, var(--safe-right));
-  }
 }
 
-/* Hide the thumbnail rail unless both width and height leave ample room for
-   the artwork, keeping caption and chrome transitions smooth. */
-@media (max-width: 767px), (max-height: 679px) {
+/* Hide the thumbnail rail below 720px height. Between 560px and 719px,
+   figcaption's bottom padding ramps smoothly up to the rail's height (64px)
+   so revealing the rail at 720px never shrinks the artwork. */
+@media (max-height: 719px) {
   .lightbox-rail {
     display: none;
   }
   .lightbox figcaption {
-    padding-top: clamp(4px, 1.2dvh, 8px);
-    padding-bottom: max(clamp(8px, 2.2dvh, 16px), var(--safe-bottom));
-  }
-}
-
-@media (max-width: 767px) {
-  .lightbox-top {
-    padding: max(clamp(4px, 1.4dvh, 8px), var(--safe-top))
-      max(10px, var(--safe-right))
-      clamp(0px, 0.4dvh, 2px)
-      max(16px, var(--safe-left));
-  }
-  .lightbox figcaption {
-    padding: clamp(4px, 1.2dvh, 8px) max(16px, var(--safe-right))
-      max(clamp(8px, 2.2dvh, 16px), var(--safe-bottom))
-      max(16px, var(--safe-left));
-  }
-}
-
-/* Short viewports (phones held sideways): pack the caption onto one wrapping
-   line so the artwork gets maximal vertical space. */
-@media (max-height: 580px) {
-  .lightbox figcaption {
-    display: flex;
-    flex-wrap: wrap;
-    column-gap: 1em;
-    row-gap: 2px;
+    padding-bottom: max(
+      clamp(8px, calc(8px + (100dvh - 560px) * 0.35), 64px),
+      var(--safe-bottom)
+    );
   }
 }
 

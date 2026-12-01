@@ -254,6 +254,7 @@ const filters = [
                   alt={`${item.title}, ${item.caption.toLowerCase()}, by Ruby Smythe`}
                   widths={item.gridWidths}
                   sizes={item.gridSizes}
+                  data-selected-sizes={item.categorySizes ? item.gridSizes : undefined}
                   data-category-sizes={item.categorySizes}
                   quality={80}
                   loading={item.selected ? "eager" : "lazy"}

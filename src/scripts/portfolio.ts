@@ -278,6 +278,23 @@ function warmButtonFullImage(button: HTMLButtonElement) {
   if (candidate?.src) void decodeImageUrl(candidate.src, "low");
 }
 
+const sharedImages = Array.from(
+  collectionGrid.querySelectorAll<HTMLImageElement>(
+    "img[data-selected-sizes][data-category-sizes]",
+  ),
+);
+
+function syncSharedSizes(categoryId: string) {
+  const attr =
+    categoryId === "selected" ? "data-selected-sizes" : "data-category-sizes";
+  for (const img of sharedImages) {
+    const next = img.getAttribute(attr);
+    if (next && img.getAttribute("sizes") !== next) {
+      img.setAttribute("sizes", next);
+    }
+  }
+}
+
 function promoteLazyImage(img: HTMLImageElement, categoryId: string) {
   if (categoryId !== "selected") {
     const catSizes = img.getAttribute("data-category-sizes");
@@ -382,6 +399,7 @@ function selectFilter(
     resetScroll && gallery.getBoundingClientRect().top < stickyTop;
   filter.checked = true;
   renderedFilter = filter;
+  syncSharedSizes(filter.value);
   warmCategoryFirstRow(filter.value);
   if (scrollToGallery) gallery.scrollIntoView({ behavior: "instant" });
   measureFilterBarAndIndicator(animate);
@@ -711,9 +729,13 @@ function cleanupLightbox() {
 function restoreFocusAfterClose(targetButton: HTMLButtonElement | undefined) {
   if (!targetButton || !targetButton.isConnected) return;
   const rect = targetButton.getBoundingClientRect();
+  const sticky = getComputedStyle(filterControls).position === "sticky";
+  const topBound = sticky
+    ? Math.max(0, filterControls.getBoundingClientRect().bottom)
+    : 0;
   const visible =
-    rect.bottom > 0 &&
-    rect.top < window.innerHeight &&
+    rect.top >= topBound &&
+    rect.bottom <= window.innerHeight &&
     rect.right > 0 &&
     rect.left < window.innerWidth;
   if (!visible) {
@@ -1248,11 +1270,11 @@ function chromeHasFocusOrHover() {
   return false;
 }
 
-function noteActivity(force = false) {
+function noteActivity(force = false, clearTap = true) {
   if (reducedMotion.matches || !lightbox.open) return;
   const now = performance.now();
   if (!force && !chromeHidden && now - lastActivityTimestamp < 250) return;
-  if (force) {
+  if (force && clearTap) {
     window.clearTimeout(tapToggleTimer);
     tapToggleTimer = undefined;
   }
@@ -1669,9 +1691,9 @@ lightbox.addEventListener("pointermove", (event) => {
     return;
   }
   if (!gesture.axis) gesture.axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
-  setDraggingFlag(true);
   if (gesture.axis === "x") {
     if (!slideWidth) return;
+    setDraggingFlag(true);
     const last = Math.max(0, activeButtons.length - 1) * slideWidth;
     let x = gesture.trackStartX + dx;
     if (x > 0) x *= 0.35;
@@ -1680,6 +1702,7 @@ lightbox.addEventListener("pointermove", (event) => {
     scheduleFrame();
   } else {
     if (!gesture.touch) return;
+    setDraggingFlag(true);
     const damped = dy > 0 ? dy : dy * 0.25;
     pendingTrack = { x: gesture.trackStartX, y: damped };
     pendingBackdropOpacity = String(Math.max(0.25, 1 - Math.abs(dy) / 380));
@@ -1691,8 +1714,13 @@ lightbox.addEventListener("pointermove", (event) => {
 // On the dialog, so a release over the arrows or rail still ends the gesture.
 lightbox.addEventListener("pointerup", (event) => {
   activePointers.delete(event.pointerId);
-  if (wakePointerId === event.pointerId) wakePointerId = null;
   const now = performance.now();
+  // Refresh click suppression from release time so long wake presses never
+  // expire before lift and accidentally dismiss or trigger hidden controls.
+  if (wakePointerId === event.pointerId) {
+    suppressClickUntil = now + 450;
+    wakePointerId = null;
+  }
   if (event.pointerType !== "mouse") lastTouchEndTime = now;
 
   if (pinch) {
@@ -1717,6 +1745,7 @@ lightbox.addEventListener("pointerup", (event) => {
       return;
     }
     if (activePointers.size < 2) {
+      suppressClickUntil = now + 450;
       pinch = null;
       gesture = null;
       setDraggingFlag(false);
@@ -1732,6 +1761,9 @@ lightbox.addEventListener("pointerup", (event) => {
   const active = gesture;
   gesture = null;
   setDraggingFlag(false);
+  // Arm click suppression from gesture release so slow (>450ms) mouse drags
+  // or zoomed pans never let a pointer-captured click close the lightbox.
+  if (active.moved) suppressClickUntil = now + 450;
 
   const dy = event.clientY - active.y;
   const { vx, vy } = recentVelocity(
@@ -1865,11 +1897,15 @@ lightbox.addEventListener("pointermove", () => noteActivity(), {
 lightbox.addEventListener("pointerdown", () => noteActivity(true), {
   passive: true,
 });
-lightbox.addEventListener("keydown", () => noteActivity(true));
+lightbox.addEventListener("keydown", () => {
+  suppressClickUntil = 0;
+  noteActivity(true);
+});
 lightbox.addEventListener("focusin", (event) => {
   lastFocusInRail =
     event.target instanceof Node && lightboxRail.contains(event.target);
-  noteActivity(true);
+  // Don't cancel a pending artwork tap-toggle when touch compatibility focus moves.
+  noteActivity(true, false);
 });
 lightbox.addEventListener("focusout", (event) => {
   if (event.relatedTarget instanceof Node && lightbox.contains(event.relatedTarget)) {
@@ -1977,4 +2013,5 @@ reducedMotion.addEventListener("change", () => {
 });
 
 syncFromHash(false);
+syncSharedSizes(renderedFilter.value);
 measureFilterBarAndIndicator(false);
