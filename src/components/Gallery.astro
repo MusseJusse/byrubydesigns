@@ -7,6 +7,8 @@ import {
 } from "../data/artwork";
 import { getMedia, type MediaId } from "../data/media";
 import {
+  GRID_MAX_WIDTH,
+  GRID_MIN_WIDTH,
   buildSrcset,
   compactFallbackWidthsFor,
   fallbackSrcWidthFor,
@@ -56,7 +58,7 @@ function gridSizesFor(ratio: number, isSelected: boolean) {
     const shortVh = Math.min(92, Math.round(ratio * 64));
     const landscapeVw = Math.min(48, Math.round((ratio / 2.9122) * 91));
     const portraitVw = Math.min(92, Math.round((ratio / 1.45) * 92));
-    return `(max-width: 19.99em) 90vw, (max-height: 500px) ${shortVh}vh, (min-width: 132.5em) ${cappedPx}px, (min-aspect-ratio: 2/1) and (min-width: 44em) ${landscapeVw}vw, (min-width: 1200px) ${cappedPx}px, ${portraitVw}vw`;
+    return `(max-width: 19.99em) 90vw, (max-height: 999px) and (min-aspect-ratio: 11/10) ${shortVh}vh, (max-height: 500px) ${shortVh}vh, (min-width: 132.5em) ${cappedPx}px, (min-aspect-ratio: 2/1) and (min-width: 44em) ${landscapeVw}vw, (min-width: 1200px) ${cappedPx}px, ${portraitVw}vw`;
   }
   return categorySizesFor(ratio, true);
 }
@@ -220,7 +222,7 @@ const filters = [
       }
     </div>
   </div>
-<script is:inline>
+<script is:inline define:vars={{ GRID_MIN_WIDTH, GRID_MAX_WIDTH }}>
 const hash = location.hash.slice(1);
 if (hash && hash !== "selected") {
   const esc = CSS.escape(hash);
@@ -241,10 +243,12 @@ if (hash && hash !== "selected") {
         const rawWidths = img.getAttribute("data-media-widths") || "";
         if (img.closest("figure")?.getAttribute("data-selected") !== "true" && src && rawWidths) {
           const prefix = src.slice(0, src.lastIndexOf("/") + 1);
-          const widths = rawWidths
+          const parsed = rawWidths
             .split(",")
             .map(Number)
-            .filter((w) => w >= 360 && w <= 1440);
+            .filter((w) => Number.isFinite(w) && w > 0);
+          const inRange = parsed.filter((w) => w >= GRID_MIN_WIDTH && w <= GRID_MAX_WIDTH);
+          const widths = inRange.length ? inRange : parsed.slice(-1);
           if (prefix && widths.length) {
             img.setAttribute("srcset", widths.map((w) => `${prefix}${w} ${w}w`).join(", "));
             img.setAttribute("data-srcset-hydrated", "1");

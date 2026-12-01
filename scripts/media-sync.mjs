@@ -3,15 +3,19 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
+import { getCloudflareAuth, r2Get, r2Put } from "./lib/cloudflare.mjs";
 
 const MANIFEST_PATH = path.resolve("src/data/media-manifest.json");
-const DEFAULT_ORIGIN = "https://media.byrubydesigns.workers.dev";
-const DEFAULT_BUCKET = "byrubydesigns-media";
-const ENCODER_VERSION = "v1-a62-w82";
+const SLUG_RE = /^[a-z0-9-]+$/;
 const BASE_WIDTHS = [160, 360, 480, 720, 1080, 1440, 1800];
 const MAX_WIDTH = 1800;
 const AVIF_OPTIONS = { quality: 62, effort: 5, chromaSubsampling: "4:2:0" };
 const WEBP_OPTIONS = { quality: 82, effort: 6 };
+const ENCODER_SIGNATURE = JSON.stringify({
+  v: 1,
+  avif: AVIF_OPTIONS,
+  webp: WEBP_OPTIONS,
+});
 const UPLOAD_CONCURRENCY = 8;
 
 const IMAGE_EXTS = new Set([
@@ -47,6 +51,14 @@ function slugify(name) {
     .replace(/^-+|-+$/g, "");
 }
 
+function assertValidSlug(slug, sourceLabel) {
+  if (!slug || !SLUG_RE.test(slug)) {
+    throw new Error(
+      `Invalid slug "${slug}"${sourceLabel ? ` for ${sourceLabel}` : ""}: must match ${SLUG_RE}`,
+    );
+  }
+}
+
 function widthsFor(naturalWidth) {
   const cap = Math.min(naturalWidth, MAX_WIDTH);
   const widths = BASE_WIDTHS.filter((w) => w < cap);
@@ -57,19 +69,33 @@ function widthsFor(naturalWidth) {
 function contentHash(buffer) {
   return crypto
     .createHash("sha256")
-    .update(ENCODER_VERSION)
+    .update(ENCODER_SIGNATURE)
     .update(":")
     .update(buffer)
     .digest("hex")
     .slice(0, 10);
 }
 
+function orientedDimensions(meta) {
+  return {
+    width: meta.autoOrient?.width ?? meta.width ?? 0,
+    height: meta.autoOrient?.height ?? meta.height ?? 0,
+  };
+}
+
 async function readManifest() {
   try {
     const raw = await fs.readFile(MANIFEST_PATH, "utf8");
-    return JSON.parse(raw);
-  } catch {
-    return { origin: process.env.MEDIA_ORIGIN || DEFAULT_ORIGIN, items: {} };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || !parsed.items || typeof parsed.items !== "object") {
+      throw new Error(`Invalid manifest structure in ${MANIFEST_PATH}`);
+    }
+    return { items: parsed.items };
+  } catch (err) {
+    if (err?.code === "ENOENT") {
+      return { items: {} };
+    }
+    throw err;
   }
 }
 
@@ -77,88 +103,11 @@ async function writeManifest(manifest) {
   const sortedItems = Object.fromEntries(
     Object.entries(manifest.items).sort(([a], [b]) => a.localeCompare(b)),
   );
-  const out = {
-    origin: manifest.origin || DEFAULT_ORIGIN,
-    items: sortedItems,
-  };
+  const out = { items: sortedItems };
   await fs.mkdir(path.dirname(MANIFEST_PATH), { recursive: true });
-  await fs.writeFile(MANIFEST_PATH, `${JSON.stringify(out, null, 2)}\n`);
-}
-
-async function getCloudflareAuth() {
-  let token = process.env.CLOUDFLARE_API_TOKEN?.trim();
-  if (!token && process.env.CLOUDFLARE_API_TOKEN_FILE) {
-    token = (
-      await fs.readFile(process.env.CLOUDFLARE_API_TOKEN_FILE, "utf8")
-    ).trim();
-  }
-  if (!token) {
-    throw new Error(
-      "Missing CLOUDFLARE_API_TOKEN (or CLOUDFLARE_API_TOKEN_FILE).",
-    );
-  }
-  let accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
-  if (!accountId) {
-    const res = await fetch("https://api.cloudflare.com/client/v4/accounts", {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const json = await res.json();
-    if (!res.ok || !json.success || !json.result?.length) {
-      throw new Error(
-        `Unable to resolve Cloudflare account ID (${res.status}): ${JSON.stringify(json.errors ?? json)}`,
-      );
-    }
-    accountId = json.result[0].id;
-  }
-  const bucket = process.env.R2_BUCKET?.trim() || DEFAULT_BUCKET;
-  return { token, accountId, bucket };
-}
-
-async function r2Put(auth, key, body, contentType, cacheControl) {
-  const encodedKey = key
-    .split("/")
-    .map((segment) => encodeURIComponent(segment))
-    .join("/");
-  const url = `https://api.cloudflare.com/client/v4/accounts/${auth.accountId}/r2/buckets/${auth.bucket}/objects/${encodedKey}`;
-  const headers = {
-    Authorization: `Bearer ${auth.token}`,
-    "Content-Type": contentType,
-  };
-  if (cacheControl) headers["Cache-Control"] = cacheControl;
-
-  let lastError;
-  for (let attempt = 1; attempt <= 4; attempt += 1) {
-    try {
-      const res = await fetch(url, { method: "PUT", headers, body });
-      if (res.ok) return;
-      const text = await res.text();
-      if (res.status >= 500 || res.status === 429) {
-        lastError = new Error(`R2 PUT ${key} failed (${res.status}): ${text}`);
-      } else {
-        throw new Error(`R2 PUT ${key} failed (${res.status}): ${text}`);
-      }
-    } catch (err) {
-      lastError = err;
-      if (attempt === 4) throw lastError;
-    }
-    await new Promise((r) => setTimeout(r, 300 * attempt));
-  }
-  throw lastError;
-}
-
-async function r2Get(auth, key) {
-  const encodedKey = key
-    .split("/")
-    .map((segment) => encodeURIComponent(segment))
-    .join("/");
-  const url = `https://api.cloudflare.com/client/v4/accounts/${auth.accountId}/r2/buckets/${auth.bucket}/objects/${encodedKey}`;
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${auth.token}` },
-  });
-  if (!res.ok) {
-    throw new Error(`R2 GET ${key} failed (${res.status})`);
-  }
-  return Buffer.from(await res.arrayBuffer());
+  const tmpPath = `${MANIFEST_PATH}.tmp.${process.pid}`;
+  await fs.writeFile(tmpPath, `${JSON.stringify(out, null, 2)}\n`);
+  await fs.rename(tmpPath, MANIFEST_PATH);
 }
 
 async function runPool(tasks, concurrency) {
@@ -199,18 +148,9 @@ async function collectFiles(inputs) {
   return results;
 }
 
-function orientedDimensions(meta) {
-  return {
-    width: meta.autoOrient?.width ?? meta.width ?? 0,
-    height: meta.autoOrient?.height ?? meta.height ?? 0,
-  };
-}
-
 async function encodeVariants(rawBuffer, widths) {
   const base = sharp(rawBuffer).rotate().toColorspace("srgb");
-  const { width, height } = orientedDimensions(await sharp(rawBuffer).metadata());
-
-  const variants = await Promise.all(
+  return Promise.all(
     widths.map(async (w) => {
       const resized = base
         .clone()
@@ -222,7 +162,14 @@ async function encodeVariants(rawBuffer, widths) {
       return { width: w, avif, webp };
     }),
   );
-  return { width, height, variants };
+}
+
+function readFlagValue(argv, index, flag) {
+  const value = argv[index + 1];
+  if (!value || value.startsWith("-")) {
+    throw new Error(`${flag} requires a value.`);
+  }
+  return value;
 }
 
 function parseArgs(argv) {
@@ -236,17 +183,24 @@ function parseArgs(argv) {
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === "--dry-run") args.dryRun = true;
+    if (arg === "--") continue;
+    else if (arg === "--dry-run") args.dryRun = true;
     else if (arg === "--force") args.force = true;
     else if (arg === "--rebuild") args.rebuild = true;
-    else if (arg === "--slug") args.slug = argv[++i];
-    else if (arg === "--map") args.mapFile = argv[++i];
-    else if (arg === "--help" || arg === "-h") {
+    else if (arg === "--slug") {
+      args.slug = readFlagValue(argv, i, "--slug");
+      i += 1;
+    } else if (arg === "--map") {
+      args.mapFile = readFlagValue(argv, i, "--map");
+      i += 1;
+    } else if (arg === "--help" || arg === "-h") {
       console.log(`Usage:
   node scripts/media-sync.mjs <file-or-dir>... [--slug <name>] [--force] [--dry-run]
   node scripts/media-sync.mjs --map <mapping.json> [--force] [--dry-run]
   node scripts/media-sync.mjs --rebuild [--force] [--dry-run]`);
       process.exit(0);
+    } else if (arg.startsWith("-")) {
+      throw new Error(`Unknown flag: ${arg}`);
     } else {
       args.inputs.push(arg);
     }
@@ -257,32 +211,45 @@ function parseArgs(argv) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const manifest = await readManifest();
-  const auth = args.dryRun ? null : await getCloudflareAuth();
+  const auth = !args.dryRun || args.rebuild ? await getCloudflareAuth() : null;
 
-  /** @type {Array<{ slug: string, ext: string, loadBuffer: () => Promise<Buffer> }>} */
+  /** @type {Array<{ slug: string, ext: string, sourceLabel: string, existingMasterKey?: string, loadBuffer: () => Promise<Buffer> }>} */
   const jobs = [];
 
   if (args.rebuild) {
-    if (!auth) throw new Error("--rebuild requires Cloudflare credentials.");
     for (const [slug, entry] of Object.entries(manifest.items)) {
+      assertValidSlug(slug, "media-manifest.json");
       const ext = entry.masterExt || "webp";
+      const sourceMasterKey = entry.masterKey || `masters/${slug}.${ext}`;
       jobs.push({
         slug,
         ext,
-        loadBuffer: () => r2Get(auth, `masters/${slug}.${ext}`),
+        sourceLabel: sourceMasterKey,
+        existingMasterKey: sourceMasterKey,
+        loadBuffer: () => r2Get(auth, sourceMasterKey),
       });
     }
   } else if (args.mapFile) {
-    const mapping = JSON.parse(await fs.readFile(path.resolve(args.mapFile), "utf8"));
+    const mapping = JSON.parse(
+      await fs.readFile(path.resolve(args.mapFile), "utf8"),
+    );
     for (const [slug, filePath] of Object.entries(mapping)) {
+      assertValidSlug(slug, filePath);
       const abs = path.resolve(filePath);
       const ext = path.extname(abs).slice(1).toLowerCase();
-      jobs.push({ slug, ext, loadBuffer: () => fs.readFile(abs) });
+      jobs.push({
+        slug,
+        ext,
+        sourceLabel: filePath,
+        loadBuffer: () => fs.readFile(abs),
+      });
     }
   } else {
     const files = await collectFiles(args.inputs);
     if (!files.length) {
-      console.error("No input images found. Pass file/directory paths, --map, or --rebuild.");
+      console.error(
+        "No input images found. Pass file/directory paths, --map, or --rebuild.",
+      );
       process.exit(1);
     }
     if (args.slug && files.length !== 1) {
@@ -291,9 +258,24 @@ async function main() {
     for (const file of files) {
       const ext = path.extname(file).slice(1).toLowerCase();
       const slug = args.slug || slugify(path.basename(file, path.extname(file)));
-      if (!slug) throw new Error(`Could not derive slug for ${file}`);
-      jobs.push({ slug, ext, loadBuffer: () => fs.readFile(file) });
+      assertValidSlug(slug, file);
+      jobs.push({
+        slug,
+        ext,
+        sourceLabel: file,
+        loadBuffer: () => fs.readFile(file),
+      });
     }
+  }
+
+  const seenSlugs = new Map();
+  for (const job of jobs) {
+    if (seenSlugs.has(job.slug)) {
+      throw new Error(
+        `Duplicate slug "${job.slug}" from "${seenSlugs.get(job.slug)}" and "${job.sourceLabel}".`,
+      );
+    }
+    seenSlugs.set(job.slug, job.sourceLabel);
   }
 
   let processed = 0;
@@ -303,30 +285,30 @@ async function main() {
 
   for (const job of jobs) {
     const raw = await job.loadBuffer();
-    const { width: naturalWidth, height: naturalHeight } = orientedDimensions(
-      await sharp(raw).metadata(),
-    );
-    if (!naturalWidth || !naturalHeight) {
+    const { width, height } = orientedDimensions(await sharp(raw).metadata());
+    if (!width || !height) {
       throw new Error(`Invalid dimensions for ${job.slug}`);
     }
 
     const hash = contentHash(raw);
-    const widths = widthsFor(naturalWidth);
+    const widths = widthsFor(width);
+    const masterKey = `masters/${job.slug}/${hash}.${job.ext}`;
     const existing = manifest.items[job.slug];
 
     if (
       !args.force &&
       existing &&
       existing.hash === hash &&
-      existing.width === naturalWidth &&
-      existing.height === naturalHeight &&
+      existing.width === width &&
+      existing.height === height &&
+      existing.masterKey === masterKey &&
       JSON.stringify(existing.widths) === JSON.stringify(widths)
     ) {
       skipped += 1;
       continue;
     }
 
-    const { width, height, variants } = await encodeVariants(raw, widths);
+    const variants = await encodeVariants(raw, widths);
     let itemAvif = 0;
     let itemWebp = 0;
     for (const v of variants) {
@@ -338,11 +320,11 @@ async function main() {
 
     if (!args.dryRun && auth) {
       const uploadTasks = [];
-      if (!args.rebuild) {
+      if (job.existingMasterKey !== masterKey) {
         uploadTasks.push(() =>
           r2Put(
             auth,
-            `masters/${job.slug}.${job.ext}`,
+            masterKey,
             raw,
             MIME_BY_EXT[job.ext] || "application/octet-stream",
           ),
@@ -350,22 +332,10 @@ async function main() {
       }
       for (const v of variants) {
         uploadTasks.push(() =>
-          r2Put(
-            auth,
-            `art/${job.slug}/${hash}/${v.width}.avif`,
-            v.avif,
-            "image/avif",
-            "public, max-age=31536000, immutable",
-          ),
+          r2Put(auth, `art/${job.slug}/${hash}/${v.width}.avif`, v.avif, "image/avif"),
         );
         uploadTasks.push(() =>
-          r2Put(
-            auth,
-            `art/${job.slug}/${hash}/${v.width}.webp`,
-            v.webp,
-            "image/webp",
-            "public, max-age=31536000, immutable",
-          ),
+          r2Put(auth, `art/${job.slug}/${hash}/${v.width}.webp`, v.webp, "image/webp"),
         );
       }
       await runPool(uploadTasks, UPLOAD_CONCURRENCY);
@@ -376,18 +346,18 @@ async function main() {
       width,
       height,
       widths,
+      masterKey,
       masterExt: job.ext,
     };
+    if (!args.dryRun) {
+      await writeManifest(manifest);
+    }
     processed += 1;
 
     const kb = (b) => `${Math.round(b / 1024)}KB`;
     console.log(
       `${args.dryRun ? "[dry-run] " : ""}${job.slug}  ${width}x${height}  hash=${hash}  widths=[${widths.join(",")}]  avif=${kb(itemAvif)}  webp=${kb(itemWebp)}`,
     );
-  }
-
-  if (!args.dryRun) {
-    await writeManifest(manifest);
   }
 
   const mb = (b) => `${(b / 1048576).toFixed(2)}MB`;

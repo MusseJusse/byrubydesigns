@@ -2,6 +2,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
+import mediaOrigin from "../src/data/media-origin.json" with { type: "json" };
+import { getCloudflareAuth, r2Get } from "./lib/cloudflare.mjs";
 
 const MARK = "src/assets/brand/ruby-mark.webp";
 const OG_MEDIA_ID = "painting-02";
@@ -91,8 +93,22 @@ async function loadOgSource() {
   if (!entry) {
     throw new Error(`Missing "${OG_MEDIA_ID}" in ${MANIFEST}`);
   }
-  const width = entry.widths[entry.widths.length - 1];
-  const url = `${manifest.origin.replace(/\/+$/, "")}/art/${OG_MEDIA_ID}/${entry.hash}/${width}.webp`;
+  const auth = await getCloudflareAuth({ optional: true });
+  if (auth) {
+    const masterKey =
+      entry.masterKey || `masters/${OG_MEDIA_ID}.${entry.masterExt || "webp"}`;
+    return r2Get(auth, masterKey);
+  }
+  const width = entry.widths?.[entry.widths.length - 1];
+  if (!width) {
+    throw new Error(`No widths recorded for "${OG_MEDIA_ID}" in ${MANIFEST}`);
+  }
+  const origin = (
+    process.env.PUBLIC_MEDIA_ORIGIN ||
+    process.env.MEDIA_ORIGIN ||
+    mediaOrigin.origin
+  ).replace(/\/+$/, "");
+  const url = `${origin}/art/${OG_MEDIA_ID}/${entry.hash}/${width}.webp`;
   const res = await fetch(url);
   if (!res.ok) {
     throw new Error(`Failed to fetch OG source from ${url} (${res.status})`);

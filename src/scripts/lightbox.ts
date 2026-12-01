@@ -2,8 +2,8 @@ import lightboxCss from "../styles/lightbox.css?inline";
 import {
   lightboxWidthsFor,
   mediaUrlPrefix,
+  mediaWidthFromUrl,
   parseMediaWidths,
-  thumbWidthFor,
 } from "./media";
 
 export type LightboxDeps = {
@@ -246,7 +246,7 @@ export function createLightbox(deps: LightboxDeps): LightboxController {
     const baseSrc = img?.getAttribute("src") ?? "";
     const prefix = mediaUrlPrefix(baseSrc);
     const widths = parseMediaWidths(img?.dataset.mediaWidths);
-    const thumbWidth = thumbWidthFor(widths);
+    const thumbWidth = widths[0];
     const meta: ArtworkMeta = {
       title:
         caption?.querySelector(".artwork-title")?.textContent?.trim() ||
@@ -703,10 +703,22 @@ export function createLightbox(deps: LightboxDeps): LightboxController {
     img.alt = button.querySelector("img")?.alt ?? "";
   }
 
+  function loadedGridVariant(button: HTMLButtonElement) {
+    const thumb = button.querySelector<HTMLImageElement>("img");
+    if (!thumb?.complete || thumb.naturalWidth <= 0 || !thumb.currentSrc) {
+      return null;
+    }
+    const width = mediaWidthFromUrl(thumb.currentSrc);
+    if (width <= 0) return null;
+    decodedUrls.add(thumb.currentSrc);
+    return { src: thumb.currentSrc, width };
+  }
+
   function thumbnailFallbackSrc(button: HTMLButtonElement) {
     const thumb = button.querySelector<HTMLImageElement>("img");
     // Only reuse a grid image if it has already resolved a currentSrc; otherwise
-    // fall back to the tiny 128px thumb so unloaded lazy items never fetch 1440w.
+    // fall back to the smallest manifest variant (160w) so unloaded lazy items
+    // never trigger a full-size fetch.
     return thumb?.currentSrc || getMeta(button).thumbSrc;
   }
 
@@ -723,6 +735,21 @@ export function createLightbox(deps: LightboxDeps): LightboxController {
 
     // Never downgrade an already-loaded higher-resolution slide.
     if (slideLoadedWidth[index] >= candidate.width && img.getAttribute("src")) {
+      return;
+    }
+
+    // Reuse an already-decoded grid image synchronously when it meets or
+    // exceeds the requested tier, avoiding an extra decode or downgrade.
+    const loadedGrid = loadedGridVariant(button);
+    if (loadedGrid && loadedGrid.width >= candidate.width) {
+      slideDesired[index] = loadedGrid.src;
+      if (img.getAttribute("src") !== loadedGrid.src) {
+        img.src = loadedGrid.src;
+      }
+      slideLoadedWidth[index] = Math.max(
+        slideLoadedWidth[index] || 0,
+        loadedGrid.width,
+      );
       return;
     }
 
@@ -748,16 +775,26 @@ export function createLightbox(deps: LightboxDeps): LightboxController {
 
     // Ensure the slide displays an instant placeholder while the target decodes.
     if (!img.getAttribute("src")) {
-      const placeholder = thumbnailFallbackSrc(button);
-      if (placeholder) img.src = placeholder;
+      const placeholder = loadedGrid?.src || thumbnailFallbackSrc(button);
+      if (placeholder) {
+        img.src = placeholder;
+        if (loadedGrid) {
+          slideLoadedWidth[index] = Math.max(
+            slideLoadedWidth[index] || 0,
+            loadedGrid.width,
+          );
+        }
+      }
     }
 
     const ok = await decodeImageUrl(targetSrc, priority);
     if (!ok || !decodedUrls.has(targetSrc)) return;
     if (!lightbox.open || slideDesired[index] !== targetSrc) return;
     const current = imgEls[index];
-    if (!current || current.getAttribute("src") === targetSrc) return;
-    current.src = targetSrc;
+    if (!current) return;
+    if (current.getAttribute("src") !== targetSrc) {
+      current.src = targetSrc;
+    }
     slideLoadedWidth[index] = Math.max(
       slideLoadedWidth[index] || 0,
       candidate.width,
@@ -1004,8 +1041,8 @@ export function createLightbox(deps: LightboxDeps): LightboxController {
       thumb.alt = "";
       thumb.decoding = "async";
       thumb.loading = "lazy";
-      // Always use the dedicated 128px thumbnail so hidden/offscreen rail items
-      // never download full-resolution gallery files.
+      // Always use the smallest manifest variant (160w) so hidden/offscreen rail
+      // items never download full-resolution gallery files.
       const src = thumbSrc || thumbnailFallbackSrc(button);
       if (src) thumb.src = src;
       item.append(thumb);

@@ -6,6 +6,27 @@ const CONTENT_TYPES = {
   webp: "image/webp",
 };
 
+const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
+const FALLBACK_CACHE_CONTROL = "public, max-age=300";
+
+function acceptsAvif(acceptHeader) {
+  if (!acceptHeader) return false;
+  for (const part of acceptHeader.split(",")) {
+    const [rawType, ...params] = part.split(";");
+    if (rawType.trim().toLowerCase() !== "image/avif") continue;
+    let q = 1;
+    for (const param of params) {
+      const [key, val] = param.split("=");
+      if (key?.trim().toLowerCase() === "q" && val !== undefined) {
+        const parsed = Number.parseFloat(val.trim());
+        q = Number.isFinite(parsed) ? parsed : 0;
+      }
+    }
+    if (q > 0) return true;
+  }
+  return false;
+}
+
 function etagMatches(header, etag) {
   if (!header || !etag) return false;
   if (header.trim() === "*") return true;
@@ -14,15 +35,37 @@ function etagMatches(header, etag) {
   return header.split(",").some((candidate) => clean(candidate) === target);
 }
 
-function buildHeaders(format, etag, negotiated) {
+function buildStoredHeaders(format, etag, size) {
   const headers = new Headers();
   headers.set("Content-Type", CONTENT_TYPES[format]);
-  headers.set("Cache-Control", "public, max-age=31536000, immutable");
+  headers.set("Cache-Control", IMMUTABLE_CACHE_CONTROL);
   if (etag) headers.set("ETag", etag);
+  if (typeof size === "number") headers.set("Content-Length", String(size));
   headers.set("Access-Control-Allow-Origin", "*");
   headers.set("X-Content-Type-Options", "nosniff");
-  if (negotiated) headers.set("Vary", "Accept");
   return headers;
+}
+
+function finalizeHeaders(baseHeaders, { negotiated, shortTtl }) {
+  const headers = new Headers(baseHeaders);
+  if (negotiated) headers.set("Vary", "Accept");
+  else headers.delete("Vary");
+  if (shortTtl) headers.set("Cache-Control", FALLBACK_CACHE_CONTROL);
+  return headers;
+}
+
+function respondFromCached(cached, request, ctx, opts) {
+  const headers = finalizeHeaders(cached.headers, opts);
+  const ifNoneMatch = request.headers.get("If-None-Match");
+  if (etagMatches(ifNoneMatch, headers.get("ETag"))) {
+    ctx.waitUntil(cached.body?.cancel() ?? Promise.resolve());
+    return new Response(null, { status: 304, headers });
+  }
+  if (request.method === "HEAD") {
+    ctx.waitUntil(cached.body?.cancel() ?? Promise.resolve());
+    return new Response(null, { status: cached.status, headers });
+  }
+  return new Response(cached.body, { status: cached.status, headers });
 }
 
 export default {
@@ -30,7 +73,7 @@ export default {
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response("Method Not Allowed", {
         status: 405,
-        headers: { Allow: "GET, HEAD" },
+        headers: { Allow: "GET, HEAD", "Cache-Control": "no-store" },
       });
     }
 
@@ -45,60 +88,59 @@ export default {
 
     const [, slug, hash, width, explicitFormat] = match;
     const negotiated = !explicitFormat;
-    const accept = request.headers.get("Accept") ?? "";
-    let format =
-      explicitFormat || (/\bimage\/avif\b/i.test(accept) ? "avif" : "webp");
+    const preferredFormat =
+      explicitFormat ||
+      (acceptsAvif(request.headers.get("Accept")) ? "avif" : "webp");
 
     const cache = caches.default;
     const cacheKeyFor = (fmt) =>
       new Request(`${url.origin}/art/${slug}/${hash}/${width}.${fmt}`, {
         method: "GET",
       });
-
-    const ifNoneMatch = request.headers.get("If-None-Match");
-    const cached = await cache.match(cacheKeyFor(format));
-    if (cached) {
-      if (etagMatches(ifNoneMatch, cached.headers.get("ETag"))) {
-        ctx.waitUntil(cached.body?.cancel() ?? Promise.resolve());
-        return new Response(null, { status: 304, headers: cached.headers });
-      }
-      if (request.method === "HEAD") {
-        ctx.waitUntil(cached.body?.cancel() ?? Promise.resolve());
-        return new Response(null, {
-          status: cached.status,
-          headers: cached.headers,
-        });
-      }
-      return cached;
-    }
-
     const keyFor = (fmt) => `art/${slug}/${hash}/${width}.${fmt}`;
 
-    if (request.method === "HEAD") {
-      let head = await env.MEDIA.head(keyFor(format));
-      if (!head && negotiated && format === "avif") {
-        format = "webp";
-        head = await env.MEDIA.head(keyFor(format));
-      }
-      if (!head) {
-        return new Response("Not Found", {
-          status: 404,
-          headers: { "Cache-Control": "no-store" },
-        });
-      }
-      const headers = buildHeaders(format, head.httpEtag, negotiated);
-      headers.set("Content-Length", String(head.size));
-      if (etagMatches(ifNoneMatch, head.httpEtag)) {
-        return new Response(null, { status: 304, headers });
-      }
-      return new Response(null, { status: 200, headers });
+    const cachedPrimary = await cache.match(cacheKeyFor(preferredFormat));
+    if (cachedPrimary) {
+      return respondFromCached(cachedPrimary, request, ctx, {
+        negotiated,
+        shortTtl: false,
+      });
     }
 
-    let object = await env.MEDIA.get(keyFor(format));
-    if (!object && negotiated && format === "avif") {
-      format = "webp";
-      object = await env.MEDIA.get(keyFor(format));
+    const ifNoneMatch = request.headers.get("If-None-Match");
+    const isHead = request.method === "HEAD";
+
+    let resolvedFormat = preferredFormat;
+    let fellBackToWebp = false;
+    let object;
+
+    try {
+      const readObject = (fmt) =>
+        isHead
+          ? env.MEDIA.head(keyFor(fmt))
+          : env.MEDIA.get(keyFor(fmt), { onlyIf: request.headers });
+
+      object = await readObject(preferredFormat);
+
+      if (!object && negotiated && preferredFormat === "avif") {
+        resolvedFormat = "webp";
+        fellBackToWebp = true;
+        const cachedFallback = await cache.match(cacheKeyFor("webp"));
+        if (cachedFallback) {
+          return respondFromCached(cachedFallback, request, ctx, {
+            negotiated: true,
+            shortTtl: true,
+          });
+        }
+        object = await readObject("webp");
+      }
+    } catch {
+      return new Response("Bad Gateway", {
+        status: 502,
+        headers: { "Cache-Control": "no-store" },
+      });
     }
+
     if (!object) {
       return new Response("Not Found", {
         status: 404,
@@ -106,14 +148,37 @@ export default {
       });
     }
 
-    const headers = buildHeaders(format, object.httpEtag, negotiated);
-    if (etagMatches(ifNoneMatch, object.httpEtag)) {
-      ctx.waitUntil(object.body?.cancel() ?? Promise.resolve());
-      return new Response(null, { status: 304, headers });
+    const storedHeaders = buildStoredHeaders(
+      resolvedFormat,
+      object.httpEtag,
+      object.size,
+    );
+    const outHeaders = finalizeHeaders(storedHeaders, {
+      negotiated,
+      shortTtl: fellBackToWebp,
+    });
+
+    if (etagMatches(ifNoneMatch, object.httpEtag) || (!isHead && !("body" in object))) {
+      if ("body" in object && object.body) {
+        ctx.waitUntil(object.body.cancel().catch(() => {}));
+      }
+      return new Response(null, { status: 304, headers: outHeaders });
     }
 
-    const response = new Response(object.body, { status: 200, headers });
-    ctx.waitUntil(cache.put(cacheKeyFor(format), response.clone()));
-    return response;
+    if (isHead) {
+      return new Response(null, { status: 200, headers: outHeaders });
+    }
+
+    const [clientBody, cacheBody] = object.body.tee();
+    ctx.waitUntil(
+      cache
+        .put(
+          cacheKeyFor(resolvedFormat),
+          new Response(cacheBody, { status: 200, headers: storedHeaders }),
+        )
+        .catch(() => {}),
+    );
+
+    return new Response(clientBody, { status: 200, headers: outHeaders });
   },
 };

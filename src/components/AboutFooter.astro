@@ -1,18 +1,23 @@
 ---
 import { aboutPortraitId } from "../data/artwork";
 import { getMedia } from "../data/media";
-import { buildSrcset, mediaBaseUrl, mediaUrl } from "../scripts/media";
+import {
+  buildSrcset,
+  fallbackSrcWidthFor,
+  mediaBaseUrl,
+  mediaUrl,
+} from "../scripts/media";
 
 const portrait = getMedia(aboutPortraitId);
-const portraitWidths = portrait.widths.filter((w) => w >= 360 && w <= 720);
+const portraitWidths = portrait.widths.filter((w) => w >= 160 && w <= 1080);
 const portraitSrc = mediaUrl(
   aboutPortraitId,
   portrait.hash,
-  portraitWidths[portraitWidths.length - 1] ?? 720,
+  fallbackSrcWidthFor(portrait.widths),
 );
 const portraitSrcset = buildSrcset(
   mediaBaseUrl(aboutPortraitId, portrait.hash),
-  portraitWidths,
+  portraitWidths.length ? portraitWidths : portrait.widths,
 );
 ---
 
