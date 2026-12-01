@@ -16,14 +16,14 @@ export function lockDocumentScroll() {
     const html = document.documentElement.style;
     const { overflow, paddingRight } = body;
     const htmlOverflow = html.overflow;
-    // scrollbar-gutter: stable keeps layout still in modern browsers; fall back
-    // to body padding only when a classic scrollbar still shifts viewport width.
-    const scrollbarWidth =
-      window.innerWidth - document.documentElement.clientWidth;
+    const beforeWidth = document.documentElement.clientWidth;
 
     body.overflow = "hidden";
     html.overflow = "hidden";
-    if (scrollbarWidth > 0) body.paddingRight = scrollbarWidth + "px";
+    // Only compensate if hiding overflow actually shifted layout width
+    // (engines supporting scrollbar-gutter: stable keep shift === 0).
+    const shift = document.documentElement.clientWidth - beforeWidth;
+    if (shift > 0) body.paddingRight = shift + "px";
 
     restoreScroll = () => {
       body.overflow = overflow;

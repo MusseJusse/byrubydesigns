@@ -28,16 +28,16 @@
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
   --page-gutter: clamp(18px, 4.5vw, 88px);
-  /* Rem floors and rem contributions let fluid type follow font preferences cleanly. */
-  --text-body: clamp(0.875rem, 0.5rem + 0.625vw, 1.25rem);
-  --text-wordmark: clamp(1.5rem, 0.75rem + 2.5vw, 4rem);
-  --text-subtitle: clamp(0.6875rem, 0.25rem + 0.7375vw, 1.1875rem);
-  --text-detail: clamp(0.875rem, 0.45rem + 0.55vw, 1.1875rem);
-  --text-contact: clamp(0.8125rem, 0.35rem + 0.72vw, 1.25rem);
-  --text-control: clamp(0.75rem, 0.35rem + 0.72vw, 1.25rem);
-  --text-caption: clamp(0.75rem, 0.3rem + 0.65vw, 1.125rem);
-  --text-meta: clamp(0.6875rem, 0.25rem + 0.52vw, 1rem);
-  --text-heading: clamp(1.375rem, 0.75rem + 1.2625vw, 2.5rem);
+  /* Rem floors and rem contributions let fluid type follow 200% text zoom cleanly. */
+  --text-body: clamp(0.875rem, 0.7rem + 0.35vw, 1.375rem);
+  --text-wordmark: clamp(1.5rem, 1.25rem + 1.85vw, 4.5rem);
+  --text-subtitle: clamp(0.6875rem, 0.5rem + 0.45vw, 1.375rem);
+  --text-detail: clamp(0.875rem, 0.65rem + 0.35vw, 1.375rem);
+  --text-contact: clamp(0.8125rem, 0.6rem + 0.45vw, 1.375rem);
+  --text-control: clamp(0.75rem, 0.55rem + 0.45vw, 1.375rem);
+  --text-caption: clamp(0.75rem, 0.55rem + 0.35vw, 1.25rem);
+  --text-meta: clamp(0.6875rem, 0.45rem + 0.32vw, 1.125rem);
+  --text-heading: clamp(1.375rem, 1rem + 0.95vw, 3rem);
   /* Motion tokens, mirrored from transitions.dev. */
   --duration-quick: 150ms;
   --duration-fast: 250ms;
@@ -170,14 +170,15 @@ button:focus-visible {
   justify-content: center;
   max-width: 100%;
   min-height: 44px;
-  padding: 0 clamp(12px, 1.15em, 28px);
+  padding: 6px clamp(12px, 1.15em, 28px);
   border-radius: 2px;
   background: var(--ruby);
   color: var(--on-ruby);
   font-size: var(--text-contact);
   font-weight: 500;
+  text-align: center;
   text-decoration: none;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .enquire:focus-visible {
   outline-color: var(--ruby);
@@ -187,18 +188,10 @@ button:focus-visible {
     display: none;
   }
 }
-@media (max-width: 360px) {
-  .enquire {
-    white-space: normal;
-    overflow-wrap: anywhere;
-    text-align: center;
-    padding-block: 6px;
-  }
-}
 
 .filter-controls {
   position: sticky;
-  top: 0;
+  top: var(--safe-top);
   z-index: 3;
   display: flex;
   flex-wrap: wrap;
@@ -209,13 +202,15 @@ button:focus-visible {
   background: var(--paper);
 }
 /* Unstick the filter rail when it wraps to multiple rows or on short screens
-   so it never consumes vertical browsing space. */
+   while keeping position: relative so .filter-indicator stays anchored. */
 .filter-controls[data-tall] {
-  position: static;
+  position: relative;
+  top: auto;
 }
 @media (max-height: 540px) {
   .filter-controls {
-    position: static;
+    position: relative;
+    top: auto;
   }
 }
 .filter-controls > input {
@@ -379,9 +374,10 @@ button:focus-visible {
   flex: 999 1 0;
 }
 
-/* Favourites: 2+2 centred by default (sum of wider pair = 1.55), switching to
-   all 4 in one row (total ratio = 2.9122) only once all four fit near the same
-   capped height. The container max-width makes a 3+1 orphan split impossible. */
+/* Favourites: 2+2 centred by default (sum of wider pair = 1.55). Container rem
+   queries respond to both browser font-size settings and root font-size zoom,
+   stacking 1-up when cramped and locking all four into one CSS Grid row when
+   spacious so a 3+1 or 2+1+1 orphan split is structurally impossible. */
 .collection-content:has(input[value="selected"]:checked) .collection-grid {
   --fav-cap: min(640px, 64svh);
   --row-height: min(
@@ -392,15 +388,6 @@ button:focus-visible {
   margin-inline: auto;
   justify-content: center;
 }
-@media (min-width: 2120px), (min-aspect-ratio: 2/1) and (min-width: 560px) {
-  .collection-content:has(input[value="selected"]:checked) .collection-grid {
-    --row-height: min(
-      calc((100cqi - 3 * var(--grid-gap-x)) / 2.9122),
-      var(--fav-cap)
-    );
-    max-width: calc(2.9122 * var(--fav-cap) + 3 * var(--grid-gap-x));
-  }
-}
 .collection-content:has(input[value="selected"]:checked)
   .collection-grid::after {
   display: none;
@@ -408,12 +395,53 @@ button:focus-visible {
 .collection-content:has(input[value="selected"]:checked)
   .collection-grid
   > figure {
+  flex: var(--ratio) 1 calc(var(--ratio) * var(--row-height));
   max-width: min(calc(var(--ratio) * var(--fav-cap)), 100%);
 }
+@container (max-width: 17.49rem) {
+  .collection-content:has(input[value="selected"]:checked) .collection-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 100%;
+  }
+  .collection-content:has(input[value="selected"]:checked)
+    .collection-grid
+    > figure {
+    max-width: 100%;
+  }
+}
+@container (min-width: 121.5rem) {
+  .collection-content:has(input[value="selected"]:checked) .collection-grid {
+    display: grid;
+    grid-template-columns: 0.6667fr 0.6955fr 0.8fr 0.75fr;
+    align-items: start;
+    max-width: calc(2.9122 * var(--fav-cap) + 3 * var(--grid-gap-x));
+  }
+  .collection-content:has(input[value="selected"]:checked)
+    .collection-grid
+    > figure {
+    max-width: 100%;
+  }
+}
+@media (min-aspect-ratio: 2/1) {
+  @container (min-width: 40rem) {
+    .collection-content:has(input[value="selected"]:checked) .collection-grid {
+      display: grid;
+      grid-template-columns: 0.6667fr 0.6955fr 0.8fr 0.75fr;
+      align-items: start;
+      max-width: calc(2.9122 * var(--fav-cap) + 3 * var(--grid-gap-x));
+    }
+    .collection-content:has(input[value="selected"]:checked)
+      .collection-grid
+      > figure {
+      max-width: 100%;
+    }
+  }
+}
 
-/* Keep focused artwork clear of the filter rail's measured height. */
+/* Keep focused artwork clear of the sticky filter rail and top safe area. */
 .collection-grid button {
-  scroll-margin-top: calc(var(--filter-bar-height, 64px) + 16px);
+  scroll-margin-top: calc(var(--filter-bar-height, 64px) + var(--safe-top) + 16px);
   display: block;
   width: 100%;
   padding: 0;
@@ -578,7 +606,6 @@ button:focus-visible {
   inset: 0;
   width: 100%;
   height: 100%;
-  width: 100dvw;
   height: 100dvh;
   max-width: none;
   max-height: none;
@@ -720,6 +747,15 @@ button:focus-visible {
   overflow: hidden;
   cursor: default;
 }
+/* Let zoomed portrait artwork expand across the full viewport instead of
+   clipping to its unzoomed box. */
+.lightbox[data-zoomed] .lightbox-fit {
+  overflow: visible;
+  cursor: grab;
+}
+.lightbox[data-dragging] .lightbox-fit {
+  cursor: grabbing;
+}
 .lightbox-zoom {
   display: grid;
   place-items: center;
@@ -747,6 +783,7 @@ button:focus-visible {
   position: relative;
   z-index: 4;
   display: grid;
+  justify-items: start;
   gap: 3px;
   padding: 8px max(24px, var(--safe-right)) 6px max(24px, var(--safe-left));
   font-size: 0.75rem;
@@ -754,6 +791,10 @@ button:focus-visible {
   text-align: left;
   overflow-wrap: break-word;
   pointer-events: none;
+}
+.lightbox figcaption > span {
+  pointer-events: auto;
+  user-select: text;
 }
 .lightbox-rail {
   position: relative;
@@ -815,6 +856,10 @@ button:focus-visible {
     :is(.lightbox-close, .lightbox-arrow, .lightbox-rail) {
     pointer-events: none;
   }
+  .lightbox-rail button {
+    width: 44px;
+    height: 44px;
+  }
 }
 /* Keep keyboard focus visible even if the idle timer has hidden the chrome. */
 .lightbox[data-chrome-hidden] :is(.lightbox-close, .lightbox-arrow):focus-visible,
@@ -840,21 +885,10 @@ button:focus-visible {
     outline-offset: 1px;
   }
 }
-.lightbox[data-zoomed] .lightbox-fit {
-  cursor: grab;
-}
-.lightbox[data-dragging] .lightbox-fit {
-  cursor: grabbing;
-}
 
-/* Narrow viewports: let artwork span edge-to-edge and overlay compact arrows. */
-@media (max-width: 639px) {
-  .lightbox-top {
-    padding: max(8px, var(--safe-top))
-      max(10px, var(--safe-right))
-      2px
-      max(16px, var(--safe-left));
-  }
+/* Below 900px: let artwork span the full middle width and overlay arrows
+   instead of shrinking the stage suddenly at 640px. */
+@media (max-width: 899px) {
   .lightbox-middle {
     display: block;
     padding-inline: max(10px, var(--safe-left)) max(10px, var(--safe-right));
@@ -873,6 +907,16 @@ button:focus-visible {
   }
   .lightbox-next {
     right: max(6px, var(--safe-right));
+  }
+}
+
+/* Hide the rail on phone/phablet widths so artwork keeps full height. */
+@media (max-width: 767px) {
+  .lightbox-top {
+    padding: max(8px, var(--safe-top))
+      max(10px, var(--safe-right))
+      2px
+      max(16px, var(--safe-left));
   }
   .lightbox figcaption {
     padding: 8px max(16px, var(--safe-right)) max(16px, var(--safe-bottom))

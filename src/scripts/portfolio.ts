@@ -48,11 +48,15 @@ const SCALE_LARGE =
   rootStyle.getPropertyValue("--scale-large").trim() || "0.96";
 
 const filterLabels = new Map<HTMLInputElement, HTMLLabelElement>();
+const orderedLabels: HTMLLabelElement[] = [];
 for (const filter of filters) {
   const label = filterControls.querySelector<HTMLLabelElement>(
     `label[for="${filter.id}"]`,
   );
-  if (label) filterLabels.set(filter, label);
+  if (label) {
+    filterLabels.set(filter, label);
+    orderedLabels.push(label);
+  }
 }
 
 const buttonFigures = new Map<HTMLButtonElement, HTMLElement>();
@@ -66,6 +70,7 @@ type PointerSample = { x: number; y: number; time: number };
 
 type LightboxGesture = {
   id: number;
+  startIndex: number;
   x: number;
   y: number;
   lastX: number;
@@ -92,6 +97,7 @@ type RectBox = { left: number; top: number; width: number; height: number };
 let renderedFilter = requireElement<HTMLInputElement>(
   '[name="artwork-filter"]:checked',
 );
+let filterKeyNavTime = 0;
 let categoryAnimations: Animation[] = [];
 let lightboxAnimations: Animation[] = [];
 let closingLightbox = false;
@@ -99,6 +105,7 @@ let activeIndex = 0;
 let activeButtons: HTMLButtonElement[] = [];
 let unlockScroll: (() => void) | undefined;
 let chromeTimer: number | undefined;
+let tapToggleTimer: number | undefined;
 let lastActivityTimestamp = 0;
 let chromeHidden = false;
 let isDraggingState = false;
@@ -119,14 +126,17 @@ let lastTouchEndTime = 0;
 let wheelAccumulator = 0;
 let wheelResetTimer: number | undefined;
 let wheelNavLocked = false;
+let wheelNavDirection: -1 | 0 | 1 = 0;
 let wheelUnlockTimer: number | undefined;
 let slideEls: HTMLElement[] = [];
 let fitEls: HTMLElement[] = [];
 let zoomEls: HTMLElement[] = [];
 let imgEls: HTMLImageElement[] = [];
 let slideDesired: string[] = [];
+let slideLoadedWidth: number[] = [];
 let slideWidth = 0;
 let railWidth = 0;
+let railThumbSize = 40;
 let viewportRect: RectBox = { left: 0, top: 0, width: 0, height: 0 };
 let fitSize = { width: 0, height: 0 };
 let pendingFrame = 0;
@@ -141,7 +151,7 @@ const candidateCache = new WeakMap<
   readonly LightboxCandidate[]
 >();
 const decodedUrls = new Set<string>();
-const inFlightDecodes = new Map<string, Promise<void>>();
+const inFlightDecodes = new Map<string, Promise<boolean>>();
 const warmedCategories = new Set<string>();
 const hoverWarmTimers = new WeakMap<Element, number>();
 
@@ -161,7 +171,9 @@ function isSaveDataEnabled() {
   return Boolean(connection?.saveData);
 }
 
-function getCandidates(button: HTMLButtonElement): readonly LightboxCandidate[] {
+function getCandidates(
+  button: HTMLButtonElement,
+): readonly LightboxCandidate[] {
   const cached = candidateCache.get(button);
   if (cached) return cached;
   const raw = button.dataset.lightboxSources;
@@ -200,24 +212,40 @@ function estimateFittedWidth(button: HTMLButtonElement) {
   const fullHeight = Number(button.dataset.fullHeight) || 1800;
   const ratio = fullWidth / Math.max(1, fullHeight);
   const availW = viewportRect.width || Math.max(320, window.innerWidth - 32);
-  const availH = viewportRect.height || Math.max(240, window.innerHeight - 140);
+  const availH =
+    viewportRect.height || Math.max(240, window.innerHeight - 140);
   return Math.min(fullWidth, 1800, availW, availH * ratio);
 }
 
-function pickLightboxSrc(button: HTMLButtonElement, zoomMultiplier = 1) {
+function pickLightboxCandidate(
+  button: HTMLButtonElement,
+  zoomMultiplier = 1,
+): LightboxCandidate | null {
   const candidates = getCandidates(button);
-  if (!candidates.length) return button.dataset.fullSrc ?? "";
+  if (!candidates.length) {
+    return button.dataset.fullSrc
+      ? {
+          width: Number(button.dataset.fullWidth) || 1800,
+          src: button.dataset.fullSrc,
+        }
+      : null;
+  }
+  // Once zoomed in, jump directly to the highest-res tier to avoid
+  // requesting intermediate widths mid-pinch.
+  if (zoomMultiplier > 1.15) return candidates[candidates.length - 1];
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
-  const neededPx = estimateFittedWidth(button) * dpr * zoomMultiplier;
-  const match = candidates.find((candidate) => candidate.width >= neededPx);
-  return (match ?? candidates[candidates.length - 1]).src;
+  const neededPx = estimateFittedWidth(button) * dpr;
+  return (
+    candidates.find((candidate) => candidate.width >= neededPx) ??
+    candidates[candidates.length - 1]
+  );
 }
 
 function decodeImageUrl(
   src: string,
   priority: "high" | "low" | "auto" = "auto",
-) {
-  if (decodedUrls.has(src)) return Promise.resolve();
+): Promise<boolean> {
+  if (decodedUrls.has(src)) return Promise.resolve(true);
   const existing = inFlightDecodes.get(src);
   if (existing) return existing;
   const preload = new Image();
@@ -231,8 +259,9 @@ function decodeImageUrl(
     .decode()
     .then(() => {
       decodedUrls.add(src);
+      return true;
     })
-    .catch(() => {})
+    .catch(() => false)
     .finally(() => {
       inFlightDecodes.delete(src);
     });
@@ -242,8 +271,19 @@ function decodeImageUrl(
 
 function warmButtonFullImage(button: HTMLButtonElement) {
   if (isSaveDataEnabled()) return;
-  const src = pickLightboxSrc(button, 1);
-  if (src) void decodeImageUrl(src, "low");
+  const candidate = pickLightboxCandidate(button, 1);
+  if (candidate?.src) void decodeImageUrl(candidate.src, "low");
+}
+
+function promoteLazyImage(img: HTMLImageElement) {
+  if (img.loading !== "lazy") return;
+  // Strip leading "auto, " before switching to eager so browsers keep the
+  // explicit sizes fallback rather than defaulting to 100vw.
+  const sizes = img.getAttribute("sizes");
+  if (sizes && /^auto,/i.test(sizes)) {
+    img.setAttribute("sizes", sizes.replace(/^auto,\s*/i, ""));
+  }
+  img.loading = "eager";
 }
 
 function warmCategoryFirstRow(categoryId: string) {
@@ -258,7 +298,7 @@ function warmCategoryFirstRow(categoryId: string) {
         : figure?.dataset.category === categoryId;
     if (!matches) continue;
     const img = button.querySelector("img");
-    if (img && img.loading === "lazy") img.loading = "eager";
+    if (img) promoteLazyImage(img);
     promoted += 1;
     if (promoted >= 4) break;
   }
@@ -288,14 +328,25 @@ function setChromeHidden(hidden: boolean) {
 function measureFilterBarAndIndicator(animate: boolean) {
   const label = filterLabels.get(renderedFilter);
   if (!label) return;
-  // Batch all reads before writes to prevent layout thrashing.
+  // Batch all layout reads before writes. .filter-controls stays positioned
+  // (sticky or relative), so label offsets always stay in its local coordinates.
   const barHeight = filterControls.offsetHeight;
+  const firstLabel = orderedLabels[0];
+  const lastLabel = orderedLabels[orderedLabels.length - 1];
+  const wrapped =
+    Boolean(firstLabel && lastLabel) &&
+    Math.abs(lastLabel.offsetTop - firstLabel.offsetTop) > 4;
+  const isTall = wrapped || barHeight > window.innerHeight * 0.22;
+  const isSticky = !isTall && window.innerHeight > 540;
   const x = label.offsetLeft;
   const y = label.offsetTop + label.offsetHeight - 2;
   const width = label.offsetWidth;
 
-  gallery.style.setProperty("--filter-bar-height", `${barHeight}px`);
-  if (barHeight > 72) filterControls.dataset.tall = "";
+  gallery.style.setProperty(
+    "--filter-bar-height",
+    isSticky ? `${barHeight}px` : "0px",
+  );
+  if (isTall) filterControls.dataset.tall = "";
   else filterControls.removeAttribute("data-tall");
 
   if (animate && !reducedMotion.matches) {
@@ -348,11 +399,27 @@ function syncFromHash(animate = true) {
   if (filter) selectFilter(filter, { animate });
 }
 
+filterControls.addEventListener("keydown", (event) => {
+  if (
+    event.key === "ArrowLeft" ||
+    event.key === "ArrowRight" ||
+    event.key === "ArrowUp" ||
+    event.key === "ArrowDown"
+  ) {
+    filterKeyNavTime = performance.now();
+  }
+});
+
 for (const filter of filters) {
   filter.addEventListener("change", () => {
     const nextHash = "#" + filter.value;
     if (window.location.hash !== nextHash) {
-      window.history.pushState(null, "", nextHash);
+      // Arrow-key stepping across radios updates the URL without flooding Back history.
+      if (performance.now() - filterKeyNavTime < 150) {
+        window.history.replaceState(null, "", nextHash);
+      } else {
+        window.history.pushState(null, "", nextHash);
+      }
     }
     selectFilter(filter, { resetScroll: true });
   });
@@ -409,6 +476,10 @@ function refreshLightboxMetrics() {
   };
   slideWidth = rect.width;
   railWidth = lightboxRail.clientWidth;
+  const firstRailThumb = lightboxRail.firstElementChild as HTMLElement | null;
+  if (firstRailThumb && firstRailThumb.offsetWidth > 0) {
+    railThumbSize = firstRailThumb.offsetWidth;
+  }
   refreshFitSize();
 }
 
@@ -513,7 +584,11 @@ function animateLightbox(opening: boolean) {
     lightboxBackdrop.animate(
       [
         {
-          opacity: opening ? (interrupted ? backdropOpacity : 0) : backdropOpacity,
+          opacity: opening
+            ? interrupted
+              ? backdropOpacity
+              : 0
+            : backdropOpacity,
         },
         { opacity: opening ? 1 : 0 },
       ],
@@ -584,6 +659,8 @@ function cleanupLightbox() {
   flipToken += 1;
   window.clearTimeout(chromeTimer);
   chromeTimer = undefined;
+  window.clearTimeout(tapToggleTimer);
+  tapToggleTimer = undefined;
   window.clearTimeout(zoomTransitionTimer);
   zoomTransitionTimer = undefined;
   window.clearTimeout(wheelResetTimer);
@@ -592,6 +669,7 @@ function cleanupLightbox() {
   wheelUnlockTimer = undefined;
   wheelAccumulator = 0;
   wheelNavLocked = false;
+  wheelNavDirection = 0;
   activePointers.clear();
   gesture = null;
   pinch = null;
@@ -610,18 +688,31 @@ function cleanupLightbox() {
   zoomEls = [];
   imgEls = [];
   slideDesired = [];
+  slideLoadedWidth = [];
   slideWidth = 0;
+  viewportRect = { left: 0, top: 0, width: 0, height: 0 };
+  fitSize = { width: 0, height: 0 };
   unlockScroll?.();
   unlockScroll = undefined;
+}
+
+function restoreFocusAfterClose(targetButton: HTMLButtonElement | undefined) {
+  if (!targetButton || !targetButton.isConnected) return;
+  targetButton.focus({ preventScroll: true });
 }
 
 function closeLightbox(immediate = false) {
   if (!lightbox.open) return;
   cancelScheduledFrame();
+  const returnButton = activeButtons[activeIndex];
+  const hadFocus =
+    document.activeElement instanceof Element &&
+    lightbox.contains(document.activeElement);
   if (immediate || reducedMotion.matches) {
     resetZoom(false);
     lightbox.close();
     cleanupLightbox();
+    if (hadFocus) restoreFocusAfterClose(returnButton);
     return;
   }
   if (closingLightbox) return;
@@ -641,6 +732,7 @@ function closeLightbox(immediate = false) {
     if (token !== closeToken || !closingLightbox || !lightbox.open) return;
     lightbox.close();
     cleanupLightbox();
+    if (hadFocus) restoreFocusAfterClose(returnButton);
   };
   fade.addEventListener("finish", settle, { once: true });
   window.setTimeout(settle, DURATION_QUICK + 100);
@@ -669,7 +761,7 @@ function thumbnailFallbackSrc(button: HTMLButtonElement) {
   return thumb?.currentSrc || button.dataset.thumbSrc || "";
 }
 
-function assignSlideSource(
+async function assignSlideSource(
   index: number,
   priority: "high" | "low",
   zoomMultiplier = 1,
@@ -677,15 +769,32 @@ function assignSlideSource(
   const img = imgEls[index];
   const button = activeButtons[index];
   if (!img || !button) return;
-  const targetSrc = pickLightboxSrc(button, zoomMultiplier);
-  if (!targetSrc) return;
+  const candidate = pickLightboxCandidate(button, zoomMultiplier);
+  if (!candidate?.src) return;
+
+  // Never downgrade an already-loaded higher-resolution slide.
+  if (slideLoadedWidth[index] >= candidate.width && img.getAttribute("src")) {
+    return;
+  }
+
+  const targetSrc = candidate.src;
   slideDesired[index] = targetSrc;
-  if (img.getAttribute("src") === targetSrc) return Promise.resolve();
+  if (img.getAttribute("src") === targetSrc) {
+    slideLoadedWidth[index] = Math.max(
+      slideLoadedWidth[index] || 0,
+      candidate.width,
+    );
+    return;
+  }
 
   // If already decoded in this session, mount synchronously on frame 0.
   if (decodedUrls.has(targetSrc)) {
     img.src = targetSrc;
-    return Promise.resolve();
+    slideLoadedWidth[index] = Math.max(
+      slideLoadedWidth[index] || 0,
+      candidate.width,
+    );
+    return;
   }
 
   // Ensure the slide displays an instant placeholder while the target decodes.
@@ -694,22 +803,27 @@ function assignSlideSource(
     if (placeholder) img.src = placeholder;
   }
 
-  return decodeImageUrl(targetSrc, priority).then(() => {
-    if (!lightbox.open || slideDesired[index] !== targetSrc) return;
-    const current = imgEls[index];
-    if (!current || current.getAttribute("src") === targetSrc) return;
-    current.src = targetSrc;
-  });
+  const ok = await decodeImageUrl(targetSrc, priority);
+  if (!ok || !decodedUrls.has(targetSrc)) return;
+  if (!lightbox.open || slideDesired[index] !== targetSrc) return;
+  const current = imgEls[index];
+  if (!current || current.getAttribute("src") === targetSrc) return;
+  current.src = targetSrc;
+  slideLoadedWidth[index] = Math.max(
+    slideLoadedWidth[index] || 0,
+    candidate.width,
+  );
 }
 
 function primeSlidePlaceholder(index: number) {
   const img = imgEls[index];
   const button = activeButtons[index];
   if (!img || !button || img.getAttribute("src")) return;
-  const targetSrc = pickLightboxSrc(button, 1);
-  if (targetSrc && decodedUrls.has(targetSrc)) {
-    slideDesired[index] = targetSrc;
-    img.src = targetSrc;
+  const candidate = pickLightboxCandidate(button, 1);
+  if (candidate?.src && decodedUrls.has(candidate.src)) {
+    slideDesired[index] = candidate.src;
+    slideLoadedWidth[index] = candidate.width;
+    img.src = candidate.src;
     return;
   }
   const placeholder = thumbnailFallbackSrc(button);
@@ -726,13 +840,13 @@ function syncSlideSources(center: number) {
     "high",
     zoomLevel > 1.15 ? zoomLevel : 1,
   );
+  if (isSaveDataEnabled()) return;
   const warmNeighbors = () => {
     if (!lightbox.open || activeIndex !== center) return;
     if (center - 1 >= 0) void assignSlideSource(center - 1, "low", 1);
     if (center + 1 < imgEls.length) void assignSlideSource(center + 1, "low", 1);
   };
-  if (activeReady) void activeReady.then(warmNeighbors);
-  else warmNeighbors();
+  void activeReady.then(warmNeighbors);
 }
 
 function buildCarousel() {
@@ -742,6 +856,7 @@ function buildCarousel() {
   zoomEls = [];
   imgEls = [];
   slideDesired = [];
+  slideLoadedWidth = [];
   activeButtons.forEach((_, index) => {
     const slide = document.createElement("div");
     slide.className = "lightbox-slide";
@@ -761,6 +876,7 @@ function buildCarousel() {
     fitEls[index] = fit;
     zoomEls[index] = zoom;
     imgEls[index] = img;
+    slideLoadedWidth[index] = 0;
     prepareSlide(index);
   });
   lightboxTrack.replaceChildren(fragment);
@@ -774,9 +890,7 @@ function setActiveSlide(index: number) {
   });
 }
 
-// Fixed 40px thumbnail + 6px gap = 46px pitch, avoiding layout reads after DOM writes.
-const RAIL_PITCH = 46;
-const RAIL_HALF_THUMB = 20;
+const RAIL_GAP = 6;
 const RAIL_PADDING_LEFT = 3;
 
 function updateRail(index: number, behavior: ScrollBehavior = "smooth") {
@@ -795,9 +909,10 @@ function updateRail(index: number, behavior: ScrollBehavior = "smooth") {
   }
   const width = railWidth || lightboxRail.clientWidth;
   if (!width) return;
+  const pitch = railThumbSize + RAIL_GAP;
   const targetLeft = Math.max(
     0,
-    RAIL_PADDING_LEFT + index * RAIL_PITCH + RAIL_HALF_THUMB - width / 2,
+    RAIL_PADDING_LEFT + index * pitch + railThumbSize / 2 - width / 2,
   );
   lightboxRail.scrollTo({
     left: targetLeft,
@@ -842,7 +957,7 @@ function setActiveState(index: number, railBehavior: ScrollBehavior = "smooth") 
 }
 
 function trackDuration(distance: number) {
-  return Math.min(460, Math.max(200, 200 + distance * 28));
+  return Math.min(360, Math.max(200, 200 + distance * 40));
 }
 
 function setTrackTransform(
@@ -878,12 +993,27 @@ function goToSlide(index: number, animate = true) {
     lightbox.removeAttribute("data-flipping");
   }
   cancelScheduledFrame();
+  const prevIndex = activeIndex;
   const target = Math.min(count - 1, Math.max(0, index));
+  const jumpSteps = Math.abs(target - prevIndex);
   const from = liveTrackTransform().x;
   const distance = Math.abs(-target * slideWidth - from) / slideWidth;
   resetZoom(false);
   setActiveState(target);
-  setTrackTransform(-target * slideWidth, 0, animate, trackDuration(distance));
+  if (jumpSteps > 1) {
+    // Long jumps (Home/End or distant rail click) cut directly instead of
+    // gliding across unloaded intermediate slides.
+    setTrackTransform(-target * slideWidth, 0, false);
+    const slide = slideEls[target];
+    if (slide && animate && !reducedMotion.matches) {
+      slide.animate([{ opacity: 0.25 }, { opacity: 1 }], {
+        duration: 160,
+        easing: EASE_SMOOTH_OUT,
+      });
+    }
+  } else {
+    setTrackTransform(-target * slideWidth, 0, animate, trackDuration(distance));
+  }
   noteActivity(true);
 }
 
@@ -979,8 +1109,11 @@ function clampPan() {
   const width = fitSize.width || currentFit()?.clientWidth || 0;
   const height = fitSize.height || currentFit()?.clientHeight || 0;
   if (!width || !height) return;
-  const maxX = (width * (zoomLevel - 1)) / 2;
-  const maxY = (height * (zoomLevel - 1)) / 2;
+  // Let zoomed artwork pan smoothly across the full viewport container.
+  const boundW = viewportRect.width || width;
+  const boundH = viewportRect.height || height;
+  const maxX = Math.max(0, (width * zoomLevel - boundW) / 2);
+  const maxY = Math.max(0, (height * zoomLevel - boundH) / 2);
   panX = Math.max(-maxX, Math.min(maxX, panX));
   panY = Math.max(-maxY, Math.min(maxY, panY));
 }
@@ -1012,6 +1145,13 @@ function startPinch() {
   const points = Array.from(activePointers.values());
   if (points.length < 2) return;
   refreshLightboxMetrics();
+  for (const pointerId of activePointers.keys()) {
+    try {
+      lightboxStage.setPointerCapture(pointerId);
+    } catch {
+      // Synthetic or detached pointers may not support capture.
+    }
+  }
   const [first, second] = points;
   pinch = {
     startDistance: Math.hypot(first.x - second.x, first.y - second.y) || 1,
@@ -1105,17 +1245,24 @@ function noteActivity(force = false) {
   }, 2500);
 }
 
-function recentVelocity(samples: PointerSample[]) {
-  if (samples.length < 2) return { vx: 0, vy: 0 };
-  const last = samples[samples.length - 1];
-  const cutoff = last.time - 90;
+function recentVelocity(
+  samples: PointerSample[],
+  releaseX: number,
+  releaseY: number,
+  releaseTime: number,
+) {
+  if (!samples.length) return { vx: 0, vy: 0 };
+  const lastMove = samples[samples.length - 1];
+  // Expire flick velocity if the pointer paused before releasing.
+  if (releaseTime - lastMove.time > 120) return { vx: 0, vy: 0 };
+  const cutoff = releaseTime - 90;
   let start = samples[0];
-  for (let i = samples.length - 2; i >= 0; i -= 1) {
+  for (let i = samples.length - 1; i >= 0; i -= 1) {
     start = samples[i];
     if (start.time <= cutoff) break;
   }
-  const dt = Math.max(8, last.time - start.time);
-  return { vx: (last.x - start.x) / dt, vy: (last.y - start.y) / dt };
+  const dt = Math.max(8, releaseTime - start.time);
+  return { vx: (releaseX - start.x) / dt, vy: (releaseY - start.y) / dt };
 }
 
 function activeCategoryButtons() {
@@ -1168,6 +1315,20 @@ lightboxClose.addEventListener("click", () => closeLightbox());
 lightboxPrevious.addEventListener("click", () => moveBy(-1));
 lightboxNext.addEventListener("click", () => moveBy(1));
 
+// Capture touch wake taps anywhere in the dialog (including over hidden arrows,
+// top bar, or rail) so waking hidden controls never dismisses the viewer.
+lightbox.addEventListener(
+  "pointerdown",
+  (event) => {
+    if (!lightbox.open || closingLightbox) return;
+    if (chromeHidden && event.pointerType !== "mouse") {
+      suppressClick = true;
+      noteActivity(true);
+    }
+  },
+  { capture: true },
+);
+
 lightbox.addEventListener("click", (event) => {
   if (!lightbox.open || closingLightbox) return;
   if (suppressClick) {
@@ -1178,7 +1339,7 @@ lightbox.addEventListener("click", (event) => {
   if (!(target instanceof Element)) return;
   if (
     target.closest(
-      ".lightbox-close, .lightbox-arrow, .lightbox-rail, .lightbox-fit",
+      ".lightbox-close, .lightbox-arrow, .lightbox-rail, .lightbox-fit, figcaption",
     )
   ) {
     return;
@@ -1187,6 +1348,10 @@ lightbox.addEventListener("click", (event) => {
 });
 lightbox.addEventListener("cancel", (event) => {
   event.preventDefault();
+  if (zoomLevel > 1) {
+    zoomTo(1, 0, 0, true);
+    return;
+  }
   closeLightbox();
 });
 lightbox.addEventListener("close", () => {
@@ -1196,6 +1361,25 @@ lightbox.addEventListener("close", () => {
 lightbox.addEventListener("keydown", (event) => {
   // Leave browser shortcuts such as Alt+Left alone, and ignore keys while closing.
   if (closingLightbox || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (
+    zoomLevel > 1 &&
+    (event.key === "ArrowLeft" ||
+      event.key === "ArrowRight" ||
+      event.key === "ArrowUp" ||
+      event.key === "ArrowDown")
+  ) {
+    // Pan zoomed artwork with arrow keys; Tab still reaches Previous/Next buttons.
+    event.preventDefault();
+    const step = 80;
+    if (event.key === "ArrowLeft") panX += step;
+    else if (event.key === "ArrowRight") panX -= step;
+    else if (event.key === "ArrowUp") panY += step;
+    else panY -= step;
+    clampPan();
+    applyZoom(true);
+    noteActivity();
+    return;
+  }
   if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
     event.preventDefault();
     moveBy(event.key === "ArrowLeft" ? -1 : 1);
@@ -1225,6 +1409,7 @@ lightboxStage.addEventListener("dblclick", (event) => {
 });
 
 // macOS Safari trackpad pinch arrives as WebKit gesture events rather than ctrl+wheel.
+// On iOS Safari, gesture* fires alongside pointer pinch, so ignore it when touch pointers are active.
 type SafariGestureEvent = Event & {
   scale: number;
   clientX?: number;
@@ -1233,12 +1418,14 @@ type SafariGestureEvent = Event & {
 lightbox.addEventListener("gesturestart", (rawEvent) => {
   if (!lightbox.open || closingLightbox) return;
   rawEvent.preventDefault();
+  if (pinch || activePointers.size >= 2) return;
   refreshLightboxMetrics();
   safariGestureStartZoom = zoomLevel;
 });
 lightbox.addEventListener("gesturechange", (rawEvent) => {
   if (!lightbox.open || closingLightbox) return;
   rawEvent.preventDefault();
+  if (pinch || activePointers.size >= 2) return;
   const event = rawEvent as SafariGestureEvent;
   const x =
     typeof event.clientX === "number"
@@ -1253,6 +1440,9 @@ lightbox.addEventListener("gesturechange", (rawEvent) => {
 lightbox.addEventListener("gestureend", (rawEvent) => {
   if (!lightbox.open) return;
   rawEvent.preventDefault();
+  if (!pinch && activePointers.size < 2 && zoomLevel > 1 && zoomLevel < 1.1) {
+    resetZoom(true);
+  }
 });
 
 function normalizeWheelDelta(delta: number, mode: number) {
@@ -1272,9 +1462,11 @@ lightbox.addEventListener(
 
     if (event.ctrlKey || event.metaKey) {
       event.preventDefault();
+      // Clamp per-event delta so notched mouse wheels zoom smoothly instead of jumping to max.
+      const clampedDy = Math.max(-28, Math.min(28, dy));
       const x = event.clientX - (viewportRect.left + viewportRect.width / 2);
       const y = event.clientY - (viewportRect.top + viewportRect.height / 2);
-      zoomTo(zoomLevel * Math.exp(-dy * 0.012), x, y, false);
+      zoomTo(zoomLevel * Math.exp(-clampedDy * 0.012), x, y, false);
       return;
     }
 
@@ -1298,9 +1490,22 @@ lightbox.addEventListener(
     if (Math.abs(dx) <= Math.abs(dy) || Math.abs(dx) < 1) return;
     event.preventDefault();
 
+    // Unlock immediately on a strong opposite-direction reversal.
+    if (
+      wheelNavLocked &&
+      wheelNavDirection !== 0 &&
+      Math.sign(dx) === -wheelNavDirection &&
+      Math.abs(dx) >= 24
+    ) {
+      wheelNavLocked = false;
+      wheelNavDirection = 0;
+      wheelAccumulator = 0;
+    }
+
     window.clearTimeout(wheelUnlockTimer);
     wheelUnlockTimer = window.setTimeout(() => {
       wheelNavLocked = false;
+      wheelNavDirection = 0;
       wheelAccumulator = 0;
     }, 160);
 
@@ -1313,9 +1518,10 @@ lightbox.addEventListener(
     wheelAccumulator += dx;
     if (Math.abs(wheelAccumulator) < 60) return;
 
-    const direction = wheelAccumulator > 0 ? 1 : -1;
+    const direction: -1 | 1 = wheelAccumulator > 0 ? 1 : -1;
     wheelAccumulator = 0;
     wheelNavLocked = true;
+    wheelNavDirection = direction;
     moveBy(direction);
   },
   { passive: false },
@@ -1323,15 +1529,16 @@ lightbox.addEventListener(
 
 lightboxStage.addEventListener("pointerdown", (event) => {
   if (!lightbox.open || closingLightbox || event.button !== 0) return;
-  const wasChromeHidden = chromeHidden;
-  suppressClick = false;
+  const wokeFromCapture = suppressClick && event.pointerType !== "mouse";
+  if (!wokeFromCapture) suppressClick = false;
   noteActivity(true);
   activePointers.set(event.pointerId, {
     x: event.clientX,
     y: event.clientY,
   });
   if (activePointers.size === 2) {
-    // A swipe that turns into a pinch returns to the current slide first.
+    // Cancel any queued drag frame before settling back to the current slide.
+    cancelScheduledFrame();
     if (gesture) settleTrack();
     gesture = null;
     setDraggingFlag(false);
@@ -1348,6 +1555,7 @@ lightboxStage.addEventListener("pointerdown", (event) => {
   const now = performance.now();
   gesture = {
     id: event.pointerId,
+    startIndex: activeIndex,
     x: event.clientX,
     y: event.clientY,
     lastX: event.clientX,
@@ -1356,12 +1564,13 @@ lightboxStage.addEventListener("pointerdown", (event) => {
     moved: false,
     touch: event.pointerType !== "mouse",
     trackStartX: live.x,
-    wokeChrome: wasChromeHidden && event.pointerType !== "mouse",
+    wokeChrome: wokeFromCapture,
     samples: [{ x: event.clientX, y: event.clientY, time: now }],
   };
 });
 
-lightboxStage.addEventListener("pointermove", (event) => {
+lightbox.addEventListener("pointermove", (event) => {
+  if (!lightbox.open || closingLightbox) return;
   if (activePointers.has(event.pointerId)) {
     activePointers.set(event.pointerId, {
       x: event.clientX,
@@ -1376,9 +1585,11 @@ lightboxStage.addEventListener("pointermove", (event) => {
   if (!gesture || event.pointerId !== gesture.id) return;
   // A mouse release lost to another window ends the drag here instead.
   if (!gesture.touch && !(event.buttons & 1)) {
+    cancelScheduledFrame();
     activePointers.delete(event.pointerId);
     gesture = null;
     setDraggingFlag(false);
+    lightboxBackdrop.style.opacity = "";
     if (zoomLevel === 1) settleTrack();
     return;
   }
@@ -1395,6 +1606,8 @@ lightboxStage.addEventListener("pointermove", (event) => {
   if (!gesture.moved && Math.hypot(dx, dy) > 8) {
     gesture.moved = true;
     suppressClick = true;
+    window.clearTimeout(tapToggleTimer);
+    tapToggleTimer = undefined;
     try {
       lightboxStage.setPointerCapture(event.pointerId);
     } catch {
@@ -1434,15 +1647,17 @@ lightboxStage.addEventListener("pointermove", (event) => {
 // On the dialog, so a release over the arrows or rail still ends the gesture.
 lightbox.addEventListener("pointerup", (event) => {
   activePointers.delete(event.pointerId);
-  if (event.pointerType !== "mouse") lastTouchEndTime = performance.now();
+  const now = performance.now();
+  if (event.pointerType !== "mouse") lastTouchEndTime = now;
 
   if (pinch) {
-    if (activePointers.size === 1 && zoomLevel > 1) {
+    if (activePointers.size === 1 && zoomLevel >= 1.1) {
       // Hand off the remaining finger cleanly into a single-finger pan.
       const [[remainingId, point]] = Array.from(activePointers.entries());
       pinch = null;
       gesture = {
         id: remainingId,
+        startIndex: activeIndex,
         x: point.x,
         y: point.y,
         lastX: point.x,
@@ -1452,7 +1667,7 @@ lightbox.addEventListener("pointerup", (event) => {
         touch: true,
         trackStartX: -activeIndex * slideWidth,
         wokeChrome: false,
-        samples: [{ x: point.x, y: point.y, time: performance.now() }],
+        samples: [{ x: point.x, y: point.y, time: now }],
       };
       return;
     }
@@ -1460,6 +1675,7 @@ lightbox.addEventListener("pointerup", (event) => {
       pinch = null;
       gesture = null;
       setDraggingFlag(false);
+      if (zoomLevel > 1 && zoomLevel < 1.1) resetZoom(true);
     }
     return;
   }
@@ -1473,21 +1689,29 @@ lightbox.addEventListener("pointerup", (event) => {
   setDraggingFlag(false);
 
   const dy = event.clientY - active.y;
-  const { vx, vy } = recentVelocity(active.samples);
+  const { vx, vy } = recentVelocity(
+    active.samples,
+    event.clientX,
+    event.clientY,
+    now,
+  );
 
-  // Touch double-tap zoom + single-tap chrome wake/toggle on artwork.
+  // Touch double-tap zoom + delayed single-tap chrome toggle on artwork.
   if (!active.moved && active.touch) {
     const target = event.target;
     const onArtwork =
       target instanceof Element && Boolean(target.closest(".lightbox-fit"));
-    const now = performance.now();
     if (
       onArtwork &&
       lastTouchTap &&
       now - lastTouchTap.time < 300 &&
-      Math.hypot(event.clientX - lastTouchTap.x, event.clientY - lastTouchTap.y) <
-        28
+      Math.hypot(
+        event.clientX - lastTouchTap.x,
+        event.clientY - lastTouchTap.y,
+      ) < 28
     ) {
+      window.clearTimeout(tapToggleTimer);
+      tapToggleTimer = undefined;
       lastTouchTap = null;
       suppressClick = true;
       const x = event.clientX - (viewportRect.left + viewportRect.width / 2);
@@ -1499,16 +1723,20 @@ lightbox.addEventListener("pointerup", (event) => {
     if (onArtwork) {
       lastTouchTap = { time: now, x: event.clientX, y: event.clientY };
       if (!active.wokeChrome && zoomLevel === 1 && !reducedMotion.matches) {
-        // Toggle chrome visibility when tapping the visible artwork directly.
-        window.clearTimeout(chromeTimer);
-        setChromeHidden(!chromeHidden);
+        // Delay single-tap chrome toggle so a double-tap never flickers chrome.
+        window.clearTimeout(tapToggleTimer);
+        tapToggleTimer = window.setTimeout(() => {
+          tapToggleTimer = undefined;
+          if (!lightbox.open || closingLightbox || zoomLevel > 1 || gesture || pinch) {
+            return;
+          }
+          window.clearTimeout(chromeTimer);
+          setChromeHidden(!chromeHidden);
+        }, 280);
       }
     } else {
       lastTouchTap = null;
-      if (active.wokeChrome) {
-        // First tap while chrome is hidden wakes the controls instead of closing.
-        suppressClick = true;
-      }
+      if (active.wokeChrome) suppressClick = true;
     }
   }
 
@@ -1528,9 +1756,13 @@ lightbox.addEventListener("pointerup", (event) => {
     return;
   }
   if (active.axis === "x") {
-    // Project the flick forward from recent velocity so fast swipes feel crisp.
-    const projected = live.x + vx * 200;
-    const target = Math.round(-projected / Math.max(1, slideWidth));
+    // Project recent velocity and clamp to ±1 slide so a fast flick never skips an artwork.
+    const projected = live.x + vx * 180;
+    const rawTarget = Math.round(-projected / Math.max(1, slideWidth));
+    const target = Math.max(
+      active.startIndex - 1,
+      Math.min(active.startIndex + 1, rawTarget),
+    );
     lightboxBackdrop.style.opacity = "";
     goToSlide(target);
     return;
@@ -1612,11 +1844,30 @@ const lightboxResize = new ResizeObserver(() => {
     lightboxResizeFrame = 0;
     if (!lightbox.open || !imgEls.length) return;
     const prevWidth = slideWidth;
+    const prevHeight = viewportRect.height;
     refreshLightboxMetrics();
+    // If responsive CSS hid the rail while a thumbnail had focus, the browser
+    // drops focus to document.body before ResizeObserver runs; pull it back in.
+    const focused = document.activeElement;
+    if (
+      !focused ||
+      !lightbox.contains(focused) ||
+      (lightboxRail.contains(focused) &&
+        getComputedStyle(lightboxRail).display === "none")
+    ) {
+      lightboxClose.focus({ preventScroll: true });
+    }
     if (prevWidth && Math.abs(slideWidth - prevWidth) > 1) {
       // Drop any drag measured against the old slide width along with dimming.
       clearActivePointers();
       setTrackTransform(-activeIndex * slideWidth, 0, false);
+    }
+    // Re-evaluate responsive image tier when viewport grows or rotates.
+    if (
+      slideWidth > prevWidth + 1 ||
+      viewportRect.height > prevHeight + 1
+    ) {
+      syncSlideSources(activeIndex);
     }
     updateRail(activeIndex, "auto");
     if (zoomLevel > 1) {
@@ -1627,6 +1878,21 @@ const lightboxResize = new ResizeObserver(() => {
 });
 lightboxResize.observe(lightboxViewport);
 lightboxResize.observe(lightboxRail);
+
+// Upgrade open lightbox resolution when moving a window onto a higher-DPR display.
+let dprMedia: MediaQueryList | undefined;
+function watchDevicePixelRatio() {
+  dprMedia?.removeEventListener("change", onDprChange);
+  dprMedia = window.matchMedia(
+    `(resolution: ${window.devicePixelRatio || 1}dppx)`,
+  );
+  dprMedia.addEventListener("change", onDprChange, { once: true });
+}
+function onDprChange() {
+  watchDevicePixelRatio();
+  if (lightbox.open && imgEls.length) syncSlideSources(activeIndex);
+}
+watchDevicePixelRatio();
 
 window.addEventListener("pagehide", () => {
   stopCategoryMotion();
