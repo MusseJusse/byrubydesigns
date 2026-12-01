@@ -138,6 +138,7 @@ let imgEls: HTMLImageElement[] = [];
 let slideDesired: string[] = [];
 let slideLoadedWidth: number[] = [];
 let slideWidth = 0;
+let lastTrackWidth = 0;
 let railWidth = 0;
 let railThumbSize = 40;
 let viewportRect: RectBox = { left: 0, top: 0, width: 0, height: 0 };
@@ -295,11 +296,7 @@ function syncSharedSizes(categoryId: string) {
   }
 }
 
-function promoteLazyImage(img: HTMLImageElement, categoryId: string) {
-  if (categoryId !== "selected") {
-    const catSizes = img.getAttribute("data-category-sizes");
-    if (catSizes) img.setAttribute("sizes", catSizes);
-  }
+function promoteLazyImage(img: HTMLImageElement) {
   if (img.loading !== "lazy") return;
   // Strip leading "auto, " before switching to eager so browsers keep the
   // explicit sizes fallback rather than defaulting to 100vw.
@@ -322,7 +319,7 @@ function warmCategoryFirstRow(categoryId: string) {
         : figure?.dataset.category === categoryId;
     if (!matches) continue;
     const img = button.querySelector("img");
-    if (img) promoteLazyImage(img, categoryId);
+    if (img) promoteLazyImage(img);
     promoted += 1;
     if (promoted >= 4) break;
   }
@@ -554,6 +551,12 @@ function cancelScheduledFrame() {
   pendingZoomApply = false;
 }
 
+function stickyTopBound() {
+  return getComputedStyle(filterControls).position === "sticky"
+    ? Math.max(0, filterControls.getBoundingClientRect().bottom)
+    : 0;
+}
+
 // Where the slide sits so it looks like the thumbnail it grows from.
 function thumbnailTransform(index: number) {
   const thumb = thumbImage(index);
@@ -562,9 +565,9 @@ function thumbnailTransform(index: number) {
   const from = thumb.getBoundingClientRect();
   const to = fit.getBoundingClientRect();
   if (!from.width || !to.width) return null;
-  // A thumbnail off screen has nowhere visible to fly to, so fall back to a fade.
+  // A thumbnail off screen or hidden behind the sticky bar fades instead of flying there.
   if (
-    from.bottom <= 0 ||
+    from.bottom <= stickyTopBound() ||
     from.top >= window.innerHeight ||
     from.right <= 0 ||
     from.left >= window.innerWidth
@@ -720,6 +723,7 @@ function cleanupLightbox() {
   slideDesired = [];
   slideLoadedWidth = [];
   slideWidth = 0;
+  lastTrackWidth = 0;
   viewportRect = { left: 0, top: 0, width: 0, height: 0 };
   fitSize = { width: 0, height: 0 };
   unlockScroll?.();
@@ -729,17 +733,16 @@ function cleanupLightbox() {
 function restoreFocusAfterClose(targetButton: HTMLButtonElement | undefined) {
   if (!targetButton || !targetButton.isConnected) return;
   const rect = targetButton.getBoundingClientRect();
-  const sticky = getComputedStyle(filterControls).position === "sticky";
-  const topBound = sticky
-    ? Math.max(0, filterControls.getBoundingClientRect().bottom)
-    : 0;
-  const visible =
-    rect.top >= topBound &&
-    rect.bottom <= window.innerHeight &&
-    rect.right > 0 &&
-    rect.left < window.innerWidth;
-  if (!visible) {
-    targetButton.scrollIntoView({ block: "center", behavior: "instant" });
+  const topBound = stickyTopBound();
+  // Only scroll when the thumbnail is entirely hidden behind the sticky bar or
+  // off screen; partially visible tiles stay put after the closing FLIP lands.
+  const hidden =
+    rect.bottom <= topBound ||
+    rect.top >= window.innerHeight ||
+    rect.right <= 0 ||
+    rect.left >= window.innerWidth;
+  if (hidden) {
+    targetButton.scrollIntoView({ block: "nearest", behavior: "instant" });
   }
   targetButton.focus({ preventScroll: true });
 }
@@ -1326,9 +1329,14 @@ function activeCategoryButtons() {
 }
 
 for (const button of imageButtons) {
-  button.addEventListener("pointerdown", () => warmButtonFullImage(button), {
-    passive: true,
-  });
+  button.addEventListener(
+    "pointerdown",
+    (event) => {
+      // Avoid warming full lightbox assets during vertical touch scrolling.
+      if (event.pointerType === "mouse") warmButtonFullImage(button);
+    },
+    { passive: true },
+  );
   button.addEventListener("focus", () => warmButtonFullImage(button));
   button.addEventListener("pointerenter", () => {
     if (!finePointer.matches) return;
@@ -1354,6 +1362,7 @@ for (const button of imageButtons) {
     lightbox.showModal();
     lightbox.focus({ preventScroll: true });
     refreshLightboxMetrics();
+    lastTrackWidth = slideWidth;
     setActiveState(activeIndex, "auto");
     setTrackTransform(-activeIndex * slideWidth, 0, false);
     if (!reducedMotion.matches) animateLightbox(true);
@@ -1960,9 +1969,13 @@ const lightboxResize = new ResizeObserver(() => {
       lastFocusInRail = false;
       lightboxClose.focus({ preventScroll: true });
     }
-    if (prevWidth && Math.abs(slideWidth - prevWidth) > 1) {
-      // Drop any drag measured against the old slide width along with dimming.
-      clearActivePointers();
+    if (slideWidth && slideWidth !== lastTrackWidth) {
+      // Realign on every width change (even 1px increments) so cumulative drift
+      // never pushes distant slides offscreen; drop active drags on larger shifts.
+      if (lastTrackWidth && Math.abs(slideWidth - lastTrackWidth) > 1) {
+        clearActivePointers();
+      }
+      lastTrackWidth = slideWidth;
       setTrackTransform(-activeIndex * slideWidth, 0, false);
     }
     // Re-evaluate responsive image tier when viewport grows or rotates.

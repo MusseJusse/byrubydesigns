@@ -628,6 +628,7 @@ button:focus-visible {
   margin: 0;
   padding: 0;
   border: 0;
+  --rail-thumb: 40px;
   color: var(--ink);
   background: transparent;
   overscroll-behavior: contain;
@@ -695,18 +696,16 @@ button:focus-visible {
 .lightbox-middle {
   position: relative;
   min-height: 0;
-  /* Ramp side clearance continuously from 10px to 68px as width grows from 640px
-     to 930px so the artwork stage grows monotonically and never shrinks at a seam. */
+  /* Ramp side clearance (including safe-area arrow clearance) continuously from
+     640px to 930px so the artwork stage grows monotonically even with notch insets. */
   --stage-inset: clamp(10px, calc(10px + (100vw - 640px) * 0.2), 68px);
+  --safe-arrow-pad: clamp(0px, calc((100vw - 640px) * 0.193), 56px);
   --arrow-edge: clamp(6px, calc(6px + (100vw - 880px) * 0.12), 12px);
-  padding-inline: max(var(--stage-inset), var(--safe-left))
-    max(var(--stage-inset), var(--safe-right));
-}
-@media (min-width: 930px) {
-  .lightbox-middle {
-    padding-inline: max(var(--stage-inset), calc(var(--safe-left) + 56px))
-      max(var(--stage-inset), calc(var(--safe-right) + 56px));
-  }
+  padding-inline: max(
+      var(--stage-inset),
+      calc(var(--safe-left) + var(--safe-arrow-pad))
+    )
+    max(var(--stage-inset), calc(var(--safe-right) + var(--safe-arrow-pad)));
 }
 .lightbox-arrow {
   position: absolute;
@@ -828,6 +827,8 @@ button:focus-visible {
   pointer-events: none;
 }
 .lightbox figcaption > span {
+  min-width: 0;
+  max-width: 100%;
   pointer-events: auto;
   user-select: text;
 }
@@ -852,8 +853,8 @@ button:focus-visible {
 }
 .lightbox-rail button {
   flex: none;
-  width: 40px;
-  height: 40px;
+  width: var(--rail-thumb);
+  height: var(--rail-thumb);
   padding: 0;
   border: 0;
   border-radius: 4px;
@@ -887,13 +888,12 @@ button:focus-visible {
 /* On touch, disable hidden controls so taps wake chrome instead of misfiring;
    on fine pointers keep hit targets alive so a click on an arrow is never lost. */
 @media (pointer: coarse) {
+  .lightbox {
+    --rail-thumb: 44px;
+  }
   .lightbox[data-chrome-hidden]
     :is(.lightbox-close, .lightbox-arrow, .lightbox-rail) {
     pointer-events: none;
-  }
-  .lightbox-rail button {
-    width: 44px;
-    height: 44px;
   }
 }
 /* Keep keyboard focus visible even if the idle timer has hidden the chrome. */
@@ -933,15 +933,22 @@ button:focus-visible {
 }
 
 /* Hide the thumbnail rail below 720px height. Between 560px and 719px,
-   figcaption's bottom padding ramps smoothly up to the rail's height (64px)
-   so revealing the rail at 720px never shrinks the artwork. */
+   figcaption's bottom padding ramps up to the exact rail reservation
+   (6px + 3px + --rail-thumb + max(16px, --safe-bottom)) so revealing the rail
+   at 720px never shrinks the artwork on fine or coarse pointers or notched screens. */
 @media (max-height: 719px) {
   .lightbox-rail {
     display: none;
   }
   .lightbox figcaption {
     padding-bottom: max(
-      clamp(8px, calc(8px + (100dvh - 560px) * 0.35), 64px),
+      calc(
+        clamp(
+          8px,
+          calc(8px + (100dvh - 560px) * 0.42),
+          calc(25px + var(--rail-thumb))
+        ) + max(0px, var(--safe-bottom) - 16px)
+      ),
       var(--safe-bottom)
     );
   }
