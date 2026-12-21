@@ -228,17 +228,6 @@ function syncSharedSizes(categoryId: string) {
   }
 }
 
-function promoteLazyImage(img: HTMLImageElement) {
-  if (img.loading !== "lazy") return;
-  // Strip leading "auto, " before switching to eager so browsers keep the
-  // explicit sizes fallback rather than defaulting to 100vw.
-  const sizes = img.getAttribute("sizes");
-  if (sizes && /^auto,/i.test(sizes)) {
-    img.setAttribute("sizes", sizes.replace(/^auto,\s*/i, ""));
-  }
-  img.loading = "eager";
-}
-
 function warmCategoryFirstRow(categoryId: string) {
   hydrateCategorySrcsets(categoryId);
   if (isSaveDataEnabled() || warmedCategories.has(categoryId)) return;
@@ -252,7 +241,7 @@ function warmCategoryFirstRow(categoryId: string) {
         : figure?.dataset.category === categoryId;
     if (!matches) continue;
     const img = button.querySelector("img");
-    if (img) promoteLazyImage(img);
+    if (img) img.loading = "eager";
     promoted += 1;
     if (promoted >= 4) break;
   }

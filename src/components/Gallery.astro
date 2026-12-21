@@ -41,15 +41,20 @@ const selected = selectedArtworkIds.map((id) => {
   return item;
 });
 
-function categorySizesFor(ratio: number, includeAuto: boolean) {
-  const prefix = includeAuto ? "auto, " : "";
-  const cappedPx = Math.round(ratio * 560);
-  const desktopVw = Math.min(72, Math.round(ratio * 38));
-  const shortVh = Math.min(92, Math.round(ratio * 42));
-  if (ratio > 1.1) {
-    return `${prefix}(max-height: 500px) ${shortVh}vh, (max-width: 520px) 92vw, (min-width: 1800px) ${cappedPx}px, ${desktopVw}vw`;
-  }
-  return `${prefix}(max-height: 500px) ${shortVh}vh, (max-width: 479px) 46vw, (max-width: 767px) 32vw, (min-width: 1800px) ${cappedPx}px, ${desktopVw}vw`;
+// Estimates tile width from --row-height in portfolio.css, plus the usual
+// flex-grow. Pieces at least as wide as tall often end up in shorter rows, or
+// alone on small phones, so they get more room.
+// Don't add `auto`: tabs hide figures with display: none, which makes Chromium
+// re-evaluate `auto` and download a larger file for every hidden image.
+function categorySizesFor(ratio: number) {
+  const wide = ratio >= 1;
+  const phone = wide
+    ? "(max-width: 400px) 92vw, (max-width: 479px) 60vw"
+    : "(max-width: 479px) 44vw";
+  const vw = Math.round(ratio * 38);
+  const vh = Math.round(ratio * (wide ? 60 : 48));
+  const px = Math.round(ratio * 660);
+  return `${phone}, min(${vw}vw, ${vh}vh, ${px}px)`;
 }
 
 function gridSizesFor(ratio: number, isSelected: boolean) {
@@ -60,7 +65,7 @@ function gridSizesFor(ratio: number, isSelected: boolean) {
     const portraitVw = Math.min(92, Math.round((ratio / 1.45) * 92));
     return `(max-width: 19.99em) 90vw, (max-height: 999px) and (min-aspect-ratio: 11/10) ${shortVh}vh, (max-height: 500px) ${shortVh}vh, (min-width: 132.5em) ${cappedPx}px, (min-aspect-ratio: 2/1) and (min-width: 44em) ${landscapeVw}vw, (min-width: 1200px) ${cappedPx}px, ${portraitVw}vw`;
   }
-  return categorySizesFor(ratio, true);
+  return categorySizesFor(ratio);
 }
 
 const items = [
@@ -96,7 +101,7 @@ const items = [
     gridSizes: gridSizesFor(ratio, Boolean(item.selected)),
     categorySizes:
       item.selected && item.category !== "studio"
-        ? categorySizesFor(ratio, false)
+        ? categorySizesFor(ratio)
         : undefined,
   };
 });
@@ -257,10 +262,6 @@ if (hash && hash !== "selected") {
         if (i < 4) {
           const catSizes = img.getAttribute("data-category-sizes");
           if (catSizes) img.setAttribute("sizes", catSizes);
-          else {
-            const sizes = img.getAttribute("sizes");
-            if (sizes && /^auto,/i.test(sizes)) img.setAttribute("sizes", sizes.replace(/^auto,\s*/i, ""));
-          }
           img.setAttribute("loading", "eager");
           if (i === 0) img.setAttribute("fetchpriority", "high");
         }
